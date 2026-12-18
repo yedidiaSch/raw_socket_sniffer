@@ -11,9 +11,10 @@ Each phase starts with a measurement and ends with a before/after number.
 - [ ] Result: the pps where the current pipeline starts dropping, and which stage drops first
 
 ## Phase B: Fix the hot path
-- [ ] Flow table in C: 5-tuple hash, binary IPs (no `inet_ntop` per packet), idle timeout
-- [ ] Dashboard gets **per-second summaries** (top flows/talkers, protocol mix) plus a sampled packet log, not one JSON per packet (old P5)
-- [ ] Lock-free SPSC ring between capture and analysis threads (replaces mutex per packet)
+- [x] Flow table in C: 5-tuple hash, binary IPs (no `inet_ntop` per packet), idle timeout (`analysis/flowTable.c`)
+- [x] Dashboard gets **per-second summaries** (top flows/talkers, protocol mix) plus a sampled packet log, not one JSON per packet (old P5) (`analysis/netStats.c`)
+- [x] `-O3` + LTO; optional `-march=native` (hardware CRC32 hash)
+- [ ] Lock-free SPSC ring between capture and analysis threads (the mutex now runs only for the 50 sampled packets/s, so this is low priority)
 - [ ] `TPACKET_V3` block-based RX (old P4)
 - [ ] `PACKET_FANOUT_HASH` across N capture threads, flow-consistent
 
@@ -42,3 +43,30 @@ Synthetic dashboard data (`python/web/simulate.py`) only covers the WiFi UI. It 
 3. **Real-world realism:** public captures with labels, such as CIC-IDS2017 / CSE-CIC-IDS2018 (labeled attacks), CTU-13 (botnets), MAWI (anonymized backbone traces, real traffic mix), and malware-traffic-analysis.net (real C2). Captures stay out of git (`*.pcap` ignored).
 
 This mix of rate, ground truth and realism covers what the tests need. Synthetic data on its own is not enough for detection, because it only contains the patterns you already thought of.
+
+## Results
+
+### Phase B: data/control split + hot-path cleanup (2026-12-19)
+Measured with `bench/bench_pipeline` (offline, no root). Synthetic 64-byte IPv4/TCP packets go through `process_packet()` exactly as in the capture loop, including the every-256-packets report check. i5-13420H, single capture thread, logger running.
+
+| | Before | After |
+|---|---|---|
+| Capture thread, 4,096 active flows | ~250 ns/pkt (~3.9 Mpps) | **~32 ns/pkt (~31 Mpps)** |
+| Capture thread, 65,536 active flows | (not measured) | ~59 ns/pkt (~17 Mpps); the 4 MB flow table no longer fits in L2 |
+| Reaching the dashboard (5 M packets) | 449 k JSON datagrams (**9%**); the rest dropped in the logger queue, so rates and talkers were wrong | 1 summary/s with **exact** counts, plus up to 50 sampled packets/s |
+| Per-packet work removed | memset + 2× `inet_ntop` + mutex/cond + 150 B copy + JSON + `sendto` | binary 5-tuple + one flow-table probe (one cache line) |
+
+What the summary contains: rate (pps/Mbps), totals, active flows, flows not tracked because the table was full, kernel ring drops (`PACKET_STATISTICS`), protocol mix, top 10 talkers and top 10 flows for the last second.
+
+Known limit: the report scans the whole flow table on the capture thread once per second (~0.5 ms at 64k slots). The RX ring was raised to 32 MB to absorb that pause. With fanout (Phase B, last item), each thread will own its own table and a separate thread will merge them.
+
+## Dashboard transport (IPC)
+Today: JSON over UDP to 127.0.0.1:5005. After Phase B the volume is ~1 summary plus ≤50 samples per second, so IPC speed no longer matters. What matters is behavior:
+
+| Option | Pros | Cons |
+|---|---|---|
+| UDP localhost (current) | Simple; also works remote (Pandion `cluster.yaml`) | Silent drops; **the sniffer sees its own traffic when capturing `lo`** (needs the feedback guard); ~64 KB datagram cap |
+| **Unix datagram socket** (recommended for local) | Not on any network interface, so it is invisible to the capture; reliable and ordered locally; no dependency | Local only |
+| ZeroMQ PUB/SUB | Many subscribers, reconnects, works over TCP for a remote collector | libzmq + pyzmq dependency and an extra I/O thread; more than this volume needs |
+
+Recommendation: Unix datagram socket as the default, keep UDP as a `--dashboard udp://host:port` option for remote, and move to ZeroMQ only when a sensor feeds several remote consumers.

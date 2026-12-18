@@ -1,8 +1,15 @@
 """
 collector.py — framework-agnostic state owner for the web dashboard.
 
-It consumes the same UDP/JSON messages the C sniffer already emits (packet
-metadata + the periodic security_report) and maintains all derived state:
+It consumes the UDP/JSON messages the C sniffer emits and maintains all
+derived state. Message kinds:
+  - packet metadata: every 802.11 frame (monitor mode), or a capped sample of
+    Ethernet packets (managed mode) for the live stream;
+  - security_report: periodic WiFi inventory + findings (monitor mode);
+  - net_summary: once per second in managed mode. All Ethernet statistics
+    (rates, protocols, talkers, top flows, drops) are computed in C and are
+    authoritative; sampled packets never feed counters.
+From these it keeps:
 access-point and client inventories, per-AP RSSI time series, a rolling packet
 stream, threat list, and basic managed-mode stats. snapshot() returns a single
 JSON-serialisable view that the server pushes to browsers.
@@ -12,7 +19,7 @@ testable by feeding dicts to ingest().
 """
 
 import time
-from collections import deque, Counter
+from collections import deque
 
 # --- Tunables (bound memory; matter for busy / public-area capture) ---
 AGING_SECONDS = 120     # drop APs/clients not seen for this long
@@ -69,10 +76,10 @@ class Collector:
         self.c_clients = None
         self.c_inventory_ts = 0.0
 
-        # Managed-mode stats
-        self.proto_counter = Counter()
-        self.talkers = Counter()
-        self.total_bytes = 0
+        # Managed-mode stats: the latest C net_summary (authoritative)
+        self.net = None
+        self.net_ts = 0.0
+        self.total_bytes = 0   # 802.11 frames only; Ethernet totals come from net
 
         self._pkt_times = deque(maxlen=4000)  # timestamps for pkts/sec
 
@@ -80,8 +87,12 @@ class Collector:
     def ingest(self, msg):
         if not isinstance(msg, dict):
             return
-        if msg.get("msg_type") == "security_report":
+        kind = msg.get("msg_type")
+        if kind == "security_report":
             self._ingest_security(msg)
+        elif kind == "net_summary":
+            self.net = msg
+            self.net_ts = time.time()
         else:
             self._ingest_packet(msg)
 
@@ -111,11 +122,12 @@ class Collector:
 
     def _ingest_packet(self, p):
         now = time.time()
-        self._pkt_times.append(now)
-        self.total_bytes += int(p.get("size", 0) or 0)
-
         ptype = p.get("type")
         is_wifi = (ptype == "802.11")
+        if is_wifi:
+            # Monitor mode sends every frame, so counting here is exact.
+            self._pkt_times.append(now)
+            self.total_bytes += int(p.get("size", 0) or 0)
 
         # Rolling live stream row (compact; formatted client-side)
         self.stream.appendleft({
@@ -130,11 +142,8 @@ class Collector:
 
         if is_wifi:
             self._ingest_wifi(p, now)
-        else:
-            self.proto_counter[ptype or "?"] += 1
-            src = p.get("src_ip") or p.get("src_mac")
-            if src and src != "N/A":
-                self.talkers[src] += 1
+        # Ethernet samples only feed the live stream: counting them would
+        # under-report by the sampling ratio. Stats come from net_summary.
 
     def _ingest_wifi(self, p, now):
         sub = p.get("subtype", "")
@@ -239,14 +248,16 @@ class Collector:
             "security": a.get("security", "?"),
         } for a in top if a.get("channel")]
 
+        net = self.net if self.net and (now - self.net_ts) < 5 else None
+
         kpis = {
             "aps": len(aps),
             "clients": len(clients),
             "threats": len(self.threats),
             "deauth_frames": self.sec_counts.get("deauth_frames", 0),
             "deauth_flood": self.deauth_flood,
-            "pkts_per_sec": self._pkts_per_sec(now),
-            "total_kb": round(self.total_bytes / 1024, 1),
+            "pkts_per_sec": int(net["pps"]) if net else self._pkts_per_sec(now),
+            "total_kb": round((net["total_bytes"] if net else self.total_bytes) / 1024, 1),
         }
 
         return {
@@ -256,7 +267,8 @@ class Collector:
             "rssi_series": series,
             "channel_scatter": scatter,
             "threats": self.threats,
-            "protocols": self.proto_counter.most_common(8),
-            "talkers": self.talkers.most_common(8),
+            "net": net,
+            "protocols": [[p[0], p[1]] for p in net["protocols"]] if net else [],
+            "talkers": [[t["ip"], t["bytes"]] for t in net["talkers"]] if net else [],
             "stream": list(self.stream),
         }

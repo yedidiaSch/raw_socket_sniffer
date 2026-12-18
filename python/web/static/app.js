@@ -132,6 +132,42 @@ function renderStream(stream) {
   }).join("");
 }
 
+function fmtBytes(b) {
+  if (b >= 1e9) return (b / 1e9).toFixed(2) + " GB";
+  if (b >= 1e6) return (b / 1e6).toFixed(1) + " MB";
+  if (b >= 1e3) return (b / 1e3).toFixed(1) + " KB";
+  return b + " B";
+}
+
+function barList(items, label, value, fmt) {
+  const max = Math.max(1, ...items.map(value));
+  return items.map((it) => `<li>
+      <div class="bar" style="width:${(100 * value(it) / max).toFixed(1)}%"></div>
+      <span>${esc(label(it))}</span><span>${fmt(value(it))}</span>
+    </li>`).join("");
+}
+
+function renderNet(net) {
+  $("net-card").classList.toggle("hidden", !net);
+  if (!net) return;
+  const kpi = (v, l, bad) => `<div class="net-kpi${bad ? " bad" : ""}"><b>${v}</b>${l}</div>`;
+  $("net-kpis").innerHTML =
+    kpi(net.mbps.toFixed(1), "Mbps") +
+    kpi(Math.round(net.pps).toLocaleString(), "pkts/s") +
+    kpi(net.active_flows.toLocaleString(), "active flows") +
+    kpi(net.kernel_drops, "kernel drops", net.kernel_drops > 0) +
+    kpi(net.flows_untracked, "untracked (table full)", net.flows_untracked > 0) +
+    kpi(net.sampled, "sampled to stream");
+  $("flow-table").querySelector("tbody").innerHTML = net.flows.map((f) => `<tr>
+      <td>${esc(f.src)}:${f.sport} → ${esc(f.dst)}:${f.dport}</td>
+      <td class="p-${esc(f.proto)}">${esc(f.proto)}</td>
+      <td class="num">${f.pkts.toLocaleString()}</td>
+      <td class="num">${fmtBytes(f.bytes)}</td>
+    </tr>`).join("");
+  $("proto-list").innerHTML = barList(net.protocols, (p) => p[0], (p) => p[2], fmtBytes);
+  $("talker-list").innerHTML = barList(net.talkers, (t) => t.ip, (t) => t.bytes, fmtBytes);
+}
+
 function renderKpis(k) {
   $("kpi-aps").textContent = k.aps;
   $("kpi-clients").textContent = k.clients;
@@ -229,6 +265,7 @@ function render(snap) {
   renderClientTable(snap.clients);
   renderThreats(snap.threats);
   renderStream(snap.stream);
+  renderNet(snap.net);
   updateRssiChart(snap.rssi_series);
   updateChanChart(snap.channel_scatter);
 }
@@ -243,7 +280,7 @@ function connect() {
     setTimeout(connect, 1500);
   };
   ws.onmessage = (ev) => {
-    try { render(JSON.parse(ev.data)); } catch (e) { /* ignore */ }
+    try { render(JSON.parse(ev.data)); } catch (e) { console.error("render failed:", e); }
   };
 }
 
@@ -254,5 +291,9 @@ window.addEventListener("DOMContentLoaded", () => {
   setupSorting("cli-table");
   $("ap-filter").addEventListener("input", (e) => { filters["ap-table"] = e.target.value; lastSnap && renderApTable(lastSnap.aps); });
   $("cli-filter").addEventListener("input", (e) => { filters["cli-table"] = e.target.value; lastSnap && renderClientTable(lastSnap.clients); });
+  // First paint from the REST snapshot, so the page is not blank until the
+  // first WebSocket push arrives.
+  fetch("/api/state").then((r) => r.json()).then(render)
+    .catch((e) => console.error("initial state failed:", e));
   connect();
 });

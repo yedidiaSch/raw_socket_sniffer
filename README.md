@@ -15,6 +15,7 @@ A Linux packet analyzer with a zero-copy capture engine written in C. It parses 
 
 ### Managed mode (Ethernet)
 - Full L2 to L4 parsing: Ethernet II, IPv4 (IHL validated), IPv6, TCP flags, UDP, ICMP/ICMPv6.
+- **Data/control split:** every packet updates a C flow table (open addressing, 64-byte entries, no allocation on the hot path). The dashboard receives a once-per-second `net_summary` (rates, protocol mix, top talkers, top flows, kernel and flow-table drops) plus a capped packet sample, not one JSON per packet. About 32 ns per packet on the capture thread, see [docs/NDR_PLAN.md](docs/NDR_PLAN.md#results).
 - Parsers only read the captured bytes and never dereference misaligned headers. Bandwidth statistics use the real on-the-wire length.
 
 ### Monitor mode (802.11)
@@ -41,11 +42,17 @@ sudo ./build/Sniffer <interface>                    # managed or monitor (auto-d
 python/web/.venv/bin/python python/web/server.py    # http://127.0.0.1:8080
 ```
 
-## Tests
+## Tests and benchmark
 
-Offline parser tests, no root needed, built with AddressSanitizer and UBSan:
+Offline tests for the parsers and the flow table (including randomized expiry against a reference model). No root needed; built with AddressSanitizer and UBSan:
 ```bash
 cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure
+```
+
+Hot-path benchmark (synthetic packets through the real processing path):
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
+./build/bench_pipeline 20000000 4096      # packets, distinct flows
 ```
 
 ## Project structure
@@ -60,12 +67,16 @@ Sniffer/
 │   ├── managedMode.c       # Ethernet → IP → L4
 │   └── monitorMode.c       # Radiotap + 802.11 + EAPOL
 ├── layers/                 # Ethernet / network / transport parsers
-├── analysis/deviceTracker.c# WiFi inventory + security findings
+├── analysis/
+│   ├── deviceTracker.c     # WiFi inventory + security findings
+│   ├── flowTable.c         # Allocation-free open-addressing flow table
+│   └── netStats.c          # Managed-mode aggregation, sampling, 1 Hz summary
 ├── common/                 # Logger thread, UDP/JSON sender, shared types
 ├── python/
 │   ├── app.py …            # Terminal dashboard (rich)
 │   └── web/                # Web dashboard + simulator
-├── tests/test_parsers.c    # Sanitized offline tests
+├── tests/                  # Sanitized offline tests (parsers, flow table)
+├── bench/bench_pipeline.c  # Hot-path benchmark
 └── docs/                   # Bug/perf review log, design document (PDF)
 ```
 

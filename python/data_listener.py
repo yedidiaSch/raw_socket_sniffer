@@ -22,6 +22,11 @@ class PacketListener:
         # Latest security summary pushed by the C tracker (msg_type=="security_report")
         self.security_report = None
 
+        # Latest managed-mode summary (msg_type=="net_summary"). In managed mode
+        # the C engine sends only a sample of packets, so Ethernet counters come
+        # from this summary rather than from counting received packets.
+        self.net_summary = None
+
     def fetch_packets(self):
         """Reads all packets accumulated in buffer"""
         while True:
@@ -33,6 +38,10 @@ class PacketListener:
                 if packet.get('msg_type') == 'security_report':
                     packet['timestamp'] = datetime.now().strftime("%H:%M:%S")
                     self.security_report = packet
+                    continue
+
+                if packet.get('msg_type') == 'net_summary':
+                    self.net_summary = packet
                     continue
 
                 # Add local time for display
@@ -52,6 +61,8 @@ class PacketListener:
 
     def _update_stats(self, packet):
         self.history.append(packet)
+        if packet.get('type') != '802.11':
+            return  # Ethernet sample: live list only; stats come from net_summary
         self.total_bytes += packet.get('size', 0)
         
         # Identify protocol type for statistics
@@ -71,12 +82,18 @@ class PacketListener:
         return self.history
 
     def get_top_talkers(self, n=10):
+        if self.net_summary:
+            return [(t['ip'], t['bytes']) for t in self.net_summary.get('talkers', [])[:n]]
         return self.ip_counter.most_common(n)
 
     def get_protocol_stats(self):
+        if self.net_summary:
+            return [(p[0], p[1]) for p in self.net_summary.get('protocols', [])]
         return self.protocol_counter.most_common()
 
     def get_total_traffic(self):
+        if self.net_summary:
+            return self.net_summary.get('total_bytes', 0)
         return self.total_bytes
 
     def get_security_report(self):
