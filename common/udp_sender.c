@@ -11,6 +11,7 @@
 #include <sys/socket.h>
 #include "udp_sender.h"
 #include "Types.h"
+#include "addr.h"
 
 static int sockfd = -1;
 static struct sockaddr_in server_addr;
@@ -120,6 +121,12 @@ void send_udp_metadata(const PacketMetadata* meta)
     char ssid_escaped[sizeof(meta->ssid) * 6 + 1];
     json_escape(meta->ssid, ssid_escaped, sizeof(ssid_escaped));
 
+    // Addresses are binary in the metadata; format them here, on the logger
+    // thread, and only for packets that are actually sent (sampled).
+    char src_ip[INET6_ADDRSTRLEN], dest_ip[INET6_ADDRSTRLEN];
+    addr_to_str(meta->ip_version, meta->src_addr, src_ip);
+    addr_to_str(meta->ip_version, meta->dest_addr, dest_ip);
+
     char json_buffer[4096];
     snprintf(json_buffer, sizeof(json_buffer), 
         "{"
@@ -140,8 +147,8 @@ void send_udp_metadata(const PacketMetadata* meta)
         "}",
         meta->src_mac[0], meta->src_mac[1], meta->src_mac[2], meta->src_mac[3], meta->src_mac[4], meta->src_mac[5],
         meta->dest_mac[0], meta->dest_mac[1], meta->dest_mac[2], meta->dest_mac[3], meta->dest_mac[4], meta->dest_mac[5],
-        meta->src_ip,
-        meta->dest_ip,
+        src_ip,
+        dest_ip,
         proto_str,
         subtype_str, 
         meta->src_port,

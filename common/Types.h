@@ -26,9 +26,12 @@ typedef struct {
     uint16_t ether_type;
 
     // Layer 3 (Network)
-    uint8_t ip_version;       // 4 or 6
-    char src_ip[INET6_ADDRSTRLEN];
-    char dest_ip[INET6_ADDRSTRLEN];
+    uint8_t ip_version;       // 4 or 6 (0 = not IP)
+    // Binary addresses in network byte order. IPv4 uses the first 4 bytes and
+    // leaves the rest zero. Text form is produced only off the hot path
+    // (dashboard samples and summaries), see addr_to_str() in common/addr.h.
+    uint8_t src_addr[16];
+    uint8_t dest_addr[16];
     uint8_t l3_protocol;      // IP Protocol or IPv6 Next Header
 
     // Layer 4 (Transport)

@@ -6,6 +6,7 @@
 #include "mmapSniffer.h"
 #include "packetParser.h" // The dispatcher we created earlier
 #include "logger.h"
+#include "netStats.h"
 
 #include <stdio.h>
 #include <stdint.h>
@@ -82,10 +83,12 @@ int setup_zero_copy_ring(int sock_fd) {
     memset(&ring_ctx.req, 0, sizeof(ring_ctx.req));
     ring_ctx.req.tp_block_size = block_size;
     ring_ctx.req.tp_frame_size = frame_size;
-    // Depth of the buffer. The previous 64 blocks (~256 KB) filled within tens
-    // of milliseconds on a busy link, so any scheduling hiccup in the consumer
-    // caused kernel drops. 512 blocks (~2 MB) gives a much larger cushion.
-    ring_ctx.req.tp_block_nr   = 512;
+    // Depth of the buffer. 64 blocks (~256 KB) filled within tens of
+    // milliseconds on a busy link; 512 (~2 MB) was the next step. Now
+    // 8192 blocks x 4 KB = 32 MB (16384 frames). The managed-mode summary
+    // scans the flow table once per second (~0.5 ms for 64k flows), and the
+    // ring has to absorb the packets that arrive during that pause.
+    ring_ctx.req.tp_block_nr   = 8192;
     
     // Calculate frame count: (BlockSize * BlockCount) / FrameSize
     ring_ctx.req.tp_frame_nr = (ring_ctx.req.tp_block_size * ring_ctx.req.tp_block_nr) / ring_ctx.req.tp_frame_size;
@@ -113,8 +116,23 @@ int setup_zero_copy_ring(int sock_fd) {
     return 0;
 }
 
+// Once per second (time check every 256 packets or on an idle poll): read the
+// kernel's ring counters and emit the managed-mode summary. PACKET_STATISTICS
+// resets on read, so each report gets the counts for its own interval.
+static void maybe_report(int sock_fd) {
+    if (!netstats_report_due()) return;
+    struct tpacket_stats st;
+    socklen_t len = sizeof(st);
+    memset(&st, 0, sizeof(st));
+    if (getsockopt(sock_fd, SOL_PACKET, PACKET_STATISTICS, &st, &len) != 0) {
+        memset(&st, 0, sizeof(st));
+    }
+    netstats_report(st.tp_packets, st.tp_drops);
+}
+
 void start_zero_copy_capture(int sock_fd) {
     unsigned int frame_idx = 0;
+    unsigned int since_check = 0;
     struct tpacket2_hdr *header;
     struct pollfd pfd;
 
@@ -147,6 +165,7 @@ void start_zero_copy_capture(int sock_fd) {
                 if (errno == EINTR) continue; // Interrupted by signal (Ctrl+C)
                 break; // Real error
             }
+            maybe_report(sock_fd); // keep summaries flowing on a quiet link
             continue;
         }
 
@@ -179,6 +198,11 @@ void start_zero_copy_capture(int sock_fd) {
         
         // Advance Ring Pointer
         frame_idx = (frame_idx + 1) % ring_ctx.req.tp_frame_nr;
+
+        if (++since_check == 256) {
+            since_check = 0;
+            maybe_report(sock_fd);
+        }
     }
 }
 

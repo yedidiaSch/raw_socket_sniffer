@@ -13,6 +13,7 @@
 #include "Types.h"
 #include "managedMode.h"
 #include "packetParser.h"
+#include "addr.h"
 
 #include <signal.h>
 // Normally defined in main.c; the capture loop (not used here) references it.
@@ -45,8 +46,9 @@ static void test_ipv4_tcp(void) {
     PacketMetadata m; memset(&m, 0, sizeof(m));
     parse_managed_packet(pkt, len, &m);
     CHECK(m.ip_version == 4);
-    CHECK(strcmp(m.src_ip, "10.0.0.1") == 0);
-    CHECK(strcmp(m.dest_ip, "10.0.0.2") == 0);
+    char a[INET6_ADDRSTRLEN];
+    CHECK(strcmp(addr_to_str(m.ip_version, m.src_addr, a), "10.0.0.1") == 0);
+    CHECK(strcmp(addr_to_str(m.ip_version, m.dest_addr, a), "10.0.0.2") == 0);
     CHECK(m.l3_protocol == IPPROTO_TCP);
     CHECK(m.src_port == 12345 && m.dest_port == 80);
     CHECK(m.tcp_flags == (0x02 | 0x10));
@@ -82,7 +84,8 @@ static void test_ipv6_udp(void) {
     PacketMetadata m; memset(&m, 0, sizeof(m));
     parse_managed_packet(p, sizeof(p), &m);
     CHECK(m.ip_version == 6);
-    CHECK(strcmp(m.src_ip, "::1") == 0);
+    char a[INET6_ADDRSTRLEN];
+    CHECK(strcmp(addr_to_str(m.ip_version, m.src_addr, a), "::1") == 0);
     CHECK(m.src_port == 53 && m.dest_port == 50000);
 }
 

@@ -43,8 +43,8 @@ uint8_t parse_ip(const unsigned char* buffer, int size, int* header_len, PacketM
 
     // Fill Metadata
     meta->ip_version = 4;
-    inet_ntop(AF_INET, &iph->saddr, meta->src_ip, INET6_ADDRSTRLEN);
-    inet_ntop(AF_INET, &iph->daddr, meta->dest_ip, INET6_ADDRSTRLEN);
+    memcpy(meta->src_addr, &iph->saddr, 4);  // binary; no inet_ntop per packet
+    memcpy(meta->dest_addr, &iph->daddr, 4);
     meta->l3_protocol = iph->protocol;
 
     *header_len = ip_header_len;
@@ -71,8 +71,8 @@ uint8_t parse_ipv6(const unsigned char* buffer, int size, int* header_len, Packe
 
     // Fill Metadata
     meta->ip_version = 6;
-    inet_ntop(AF_INET6, &ip6h->ip6_src, meta->src_ip, INET6_ADDRSTRLEN);
-    inet_ntop(AF_INET6, &ip6h->ip6_dst, meta->dest_ip, INET6_ADDRSTRLEN);
+    memcpy(meta->src_addr, &ip6h->ip6_src, 16);
+    memcpy(meta->dest_addr, &ip6h->ip6_dst, 16);
     meta->l3_protocol = ip6h->ip6_nxt;
 
     // IPv6 header is fixed 40 bytes

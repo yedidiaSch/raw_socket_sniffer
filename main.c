@@ -3,6 +3,7 @@
 #include "packetParser.h"
 #include "logger.h"
 #include "deviceTracker.h"
+#include "netStats.h"
 #include <stdio.h>
 #include <signal.h>
 #include <string.h>
@@ -48,6 +49,12 @@ int main(int argc, char** argv) {
 
     // Stateful WiFi device inventory + security analysis (monitor mode).
     tracker_init();
+
+    // Managed mode: flow table + per-second summaries (data/control split).
+    if (!is_monitor && netstats_init(NETSTATS_DEFAULT_FLOWS) != 0) {
+        fprintf(stderr, "[ERROR] Could not allocate the flow table\n");
+        return 1;
+    }
     
     log_message("[INFO] Initializing Sniffer on %s (%s mode)...\n", 
                 interface, is_monitor ? "Monitor" : "Managed");
@@ -72,6 +79,7 @@ int main(int argc, char** argv) {
     }
 
     // 5. Cleanup
+    netstats_free();
     cleanup_zero_copy_ring();
     close_raw_socket(sock_fd, interface);
     cleanup_logger();
