@@ -46,3 +46,11 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+
+# Packages / local tooling
+*.deb
+
+# Captures may contain real network data (handshakes, MACs): never commit
+*.cap
+*.pcap
+*.pcapng

@@ -1,108 +1,83 @@
-### Network Packet Sniffer & WiFi Diagnostic Tool
+# Raw Socket Sniffer: Network & WiFi Analyzer
 
 ![Platform](https://img.shields.io/badge/platform-Linux-green.svg)
+![Language](https://img.shields.io/badge/core-C11-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 
-A high-performance, raw socket-based network analyzer written in C for Linux, paired with a real-time Python TUI (Text User Interface) dashboard.
+A Linux packet analyzer with a zero-copy capture engine written in C. It parses Ethernet/IPv4/IPv6/TCP/UDP/ICMP and raw 802.11 (Radiotap) frames, and runs a stateful WiFi security analysis. A live web dashboard (or a terminal UI) shows the results.
 
-This tool provides deep visibility into network traffic, featuring advanced parsing capabilities for both standard Ethernet/IP traffic and raw 802.11 WiFi frames, including support for variable-length Radiotap headers found in modern drivers.
+## Features
 
-##  Key Features
+### Capture engine (C)
+- **Zero-copy capture:** `PACKET_MMAP` RX ring (`TPACKET_V2`) shared with the kernel. Frames are handed back and forth with acquire/release ordering on `tp_status`.
+- **Crash-safe promiscuous mode:** enabled as a socket membership (`PACKET_MR_PROMISC`), so the kernel reverts it even if the process is killed.
+- **Bounded, allocation-free logging:** a pre-allocated node pool feeds a logger thread that ships JSON over UDP to the dashboard.
 
-###  Wireless Analysis (Monitor Mode)
-- **Dynamic Radiotap Parsing:** Robust handling of variable-length Radiotap headers (26/38/50 bytes), ensuring compatibility across various WiFi chipsets.
-- **Management Frame Analysis:**
-  - Real-time visualization of Beacons and SSIDs.
-  - **Probe Request Logging:** Analysis of active scanning behavior by nearby devices.
-- ** Protocol Inspection:** Detection and logging of **EAPOL frames** and authentication sequences (Key Exchanges) for security auditing and troubleshooting.
-- **Signal Telemetry:** Live RSSI (Signal Strength) monitoring per device.
+### Managed mode (Ethernet)
+- Full L2 to L4 parsing: Ethernet II, IPv4 (IHL validated), IPv6, TCP flags, UDP, ICMP/ICMPv6.
+- Parsers only read the captured bytes and never dereference misaligned headers. Bandwidth statistics use the real on-the-wire length.
 
-###  Traffic Analysis (Managed Mode)
-- **Full Stack Parsing:** Ethernet II, IP (v4/v6), TCP, and UDP.
-- **Network Stats:** Real-time tracking of top talkers, bandwidth usage, and protocol distribution.
+### Monitor mode (802.11)
+- Radiotap parsing: variable length, extended present words, field alignment, 2.4/5/6 GHz channels.
+- Beacons, probe requests/responses, deauth frames, and EAPOL handshake detection at the exact LLC/SNAP offset.
+- **Security analysis** (`analysis/deviceTracker.c`): device inventory, evil-twin and duplicate-SSID detection, open networks, hidden/karma APs, deauth floods, and clients leaking saved networks through probe requests.
 
-###  Performance & Architecture
-- **Zero-Copy Capture (MMAP):** Implementation of Linux `PACKET_MMAP` (RX_RING) with `TPACKET_V2` to map kernel buffers directly into user space. This drastically reduces CPU usage and packet drops by eliminating the overhead of copying packets from kernel to user memory (standard `recv()` calls).
+### Dashboards
+- **Web** (`python/web/`): FastAPI + WebSocket, with live RSSI charts, a channel map, the AP/client inventory, and threats.
+- **Terminal** (`python/app.py`): a `rich` TUI.
+- **No hardware needed for UI work:** `python/web/simulate.py` feeds the dashboard synthetic WiFi data.
 
-###  Dashboard
-- **Rich TUI:** A lightweight, non-blocking terminal interface utilizing the `rich` library.
-- **Live Stream:** Color-coded packet log for instant protocol identification (Green=Mgmt, Yellow=Control, Red=Auth, Blue=Data).
+## Quick start
 
-##  Prerequisites
+```bash
+sudo apt install build-essential cmake aircrack-ng python3-venv
+./build_and_run.sh          # builds, picks interface/mode, launches the dashboard
+```
 
-- **Operating System**: Linux (Kernel with `AF_PACKET` support).
-- **Hardware**: WiFi Adapter supporting Monitor Mode (required for 802.11 analysis).
-- **System Tools**:
-  - `gcc`, `cmake`, `make`
-  - `aircrack-ng` suite (specifically `airmon-ng` for interface management).
-- **Python**:
-  - Python 3.6+
-  - `rich` library.
+Manual:
+```bash
+cmake -S . -B build && cmake --build build
+sudo ./build/Sniffer <interface>                    # managed or monitor (auto-detected)
+python/web/.venv/bin/python python/web/server.py    # http://127.0.0.1:8080
+```
 
-### Installation
+## Tests
 
-1.  **Install System Dependencies:**
-    ```bash
-    sudo apt update
-    sudo apt install build-essential cmake aircrack-ng python3-pip
-    ```
+Offline parser tests, no root needed, built with AddressSanitizer and UBSan:
+```bash
+cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure
+```
 
-2.  **Install Python Libraries:**
-    ```bash
-    pip install rich
-    ```
-
-##  Usage
-
-Use the provided automation script to handle build, interface configuration, and execution.
-
-1.  **Make the script executable:**
-    ```bash
-    chmod +x build_and_run.sh
-    ```
-
-2.  **Run the Tool:**
-    ```bash
-    ./build_and_run.sh
-    ```
-
-### Operation Modes:
-
-* **1) Managed Mode (Standard):**
-    * Analyzes traffic on the existing connection.
-    * Ideal for debugging TCP/UDP streams and bandwidth monitoring.
-    * Preserves internet connectivity.
-
-* **2) Monitor Mode (Advanced Analysis):**
-    * Switches the interface to RFMON (Monitor) mode.
-    * Enables capture of raw 802.11 management and control frames.
-    * **Note:** This mode disconnects the active WiFi session.
-    * *Channel Locking:* To analyze specific exchanges (e.g., EAPOL), manual channel locking via `iw` is recommended over the default hopping behavior.
-
-##  Project Structure
+## Project structure
 
 ```text
 Sniffer/
-├── src/              # C Backend
-│   ├── main.c        # Entry point & socket handling
-│   ├── packetParser.c# Protocol decoding logic
-│   ├── logger.c      # Thread-safe logging queue
-│   ├── udp_sender.c  # IPC (Inter-Process Communication)
-│   └── ...
-├── include/          # Header definitions
-├── python/           # Python Frontend
-│   ├── main.py       # Dashboard entry point
-│   ├── data_listener.py # UDP receiver & aggregator
-│   └── ui_renderer.py   # UI rendering logic
-├── build/            # Compilation artifacts
-├── build_and_run.sh            # Automation script
-└── CMakeLists.txt    # Build configuration
+├── main.c                  # Entry point: signals, mode detection, lifecycle
+├── socket/rawSocket.c      # AF_PACKET socket, bind, promiscuous membership
+├── core/
+│   ├── mmapSniffer.c       # Zero-copy RX ring + capture loop
+│   ├── packetParser.c      # Dispatch: managed vs monitor
+│   ├── managedMode.c       # Ethernet → IP → L4
+│   └── monitorMode.c       # Radiotap + 802.11 + EAPOL
+├── layers/                 # Ethernet / network / transport parsers
+├── analysis/deviceTracker.c# WiFi inventory + security findings
+├── common/                 # Logger thread, UDP/JSON sender, shared types
+├── python/
+│   ├── app.py …            # Terminal dashboard (rich)
+│   └── web/                # Web dashboard + simulator
+├── tests/test_parsers.c    # Sanitized offline tests
+└── docs/                   # Bug/perf review log, design document (PDF)
 ```
+
+## Roadmap
+
+The `ndr` branch takes the Ethernet path toward a **high-rate network sensor**: TPACKET_V3 and fanout across cores, a flow table, AF_XDP/XDP, and detection (port scans, SYN floods, DNS tunneling, C2 beaconing, TLS fingerprints).
+Review history and fixes: [docs/BUGFIX_PLAN.md](docs/BUGFIX_PLAN.md).
 
 ## ⚠️ Disclaimer
 
-This tool is designed for educational purposes, network troubleshooting, and security research. The authors are not responsible for any misuse. Ensure you have permission to analyze the network traffic you are capturing.
+For education, network troubleshooting and authorized security research only. Capture only traffic you are permitted to analyze. Capture files (`*.cap`, `*.pcap`) are git-ignored because they can contain real network data.
 
 ## License
 
-This project is licensed under the MIT License.
+MIT

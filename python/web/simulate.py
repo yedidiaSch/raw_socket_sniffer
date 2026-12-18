@@ -25,6 +25,8 @@ ADDR = ("127.0.0.1", 5005)
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
 # (bssid, ssid, channel, base_rssi, encrypted)
+# Placeholder names and MACs: only the OUI (vendor prefix) is real, because
+# vendor/randomized-MAC detection depends on it.
 APS = [
     ("44:15:24:00:00:01", "HomeNet", 1, -58, True),
     ("8A:15:24:00:00:02", "HomeNet", 1, -64, True),   # dup SSID (mesh)
