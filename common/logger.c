@@ -10,6 +10,7 @@
 #include <string.h>
 #include <pthread.h>
 #include <time.h>
+#include <stdatomic.h>
 #include "logger.h"
 #include "udp_sender.h"
 
@@ -58,7 +59,9 @@ static time_t last_drop_report = 0;
 static pthread_mutex_t queue_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t queue_cond = PTHREAD_COND_INITIALIZER;
 static pthread_t logger_thread;
-static volatile int logger_running = 0;
+// Read without the lock on the hot path (log_packet/log_message), so it must
+// be atomic: `volatile` gives no ordering or atomicity guarantee between threads.
+static atomic_int logger_running = 0;
 
 // --- Pool / queue helpers (all require queue_mutex held by caller) ---
 

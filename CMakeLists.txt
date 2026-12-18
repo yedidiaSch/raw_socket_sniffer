@@ -18,9 +18,8 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 
-# Source files
-set(SOURCES
-    main.c
+# Everything except main.c goes into a library, so tests can link the parsers
+set(CORE_SOURCES
     socket/rawSocket.c
     core/packetParser.c
     core/managedMode.c
@@ -34,31 +33,11 @@ set(SOURCES
     common/udp_sender.c
 )
 
-# Header files
-set(HEADERS
-    common/Types.h
-    socket/rawSocket.h
-    core/packetParser.h
-    core/managedMode.h
-    core/mmapSniffer.h
-    core/monitorMode.h
-    layers/ethernetLayer.h
-    layers/networkLayer.h
-    layers/transportLayer.h
-    analysis/deviceTracker.h
-    common/logger.h
-    common/udp_sender.h
-)
-
-# Create executable
-add_executable(${PROJECT_NAME} ${SOURCES} ${HEADERS})
-
-# Link pthread
 find_package(Threads REQUIRED)
-target_link_libraries(${PROJECT_NAME} PRIVATE Threads::Threads)
 
-# Include directories
-target_include_directories(${PROJECT_NAME} PRIVATE 
+add_library(sniffer_core STATIC ${CORE_SOURCES})
+target_link_libraries(sniffer_core PUBLIC Threads::Threads)
+target_include_directories(sniffer_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/common
     ${CMAKE_CURRENT_SOURCE_DIR}/socket
@@ -66,6 +45,25 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/layers
     ${CMAKE_CURRENT_SOURCE_DIR}/analysis
 )
+
+# Main executable
+add_executable(${PROJECT_NAME} main.c)
+target_link_libraries(${PROJECT_NAME} PRIVATE sniffer_core)
+
+# --- Tests (no root needed) ---
+# Built from the same sources with AddressSanitizer + UBSan, so any read past
+# the captured length in a parser fails the test instead of passing silently.
+option(SNIFFER_BUILD_TESTS "Build offline parser tests" ON)
+if(SNIFFER_BUILD_TESTS)
+    enable_testing()
+    add_executable(test_parsers tests/test_parsers.c ${CORE_SOURCES})
+    target_include_directories(test_parsers PRIVATE
+        $<TARGET_PROPERTY:sniffer_core,INTERFACE_INCLUDE_DIRECTORIES>)
+    target_compile_options(test_parsers PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(test_parsers PRIVATE -fsanitize=address,undefined)
+    target_link_libraries(test_parsers PRIVATE Threads::Threads)
+    add_test(NAME parsers COMMAND test_parsers)
+endif()
 
 # Build type configuration
 if(NOT CMAKE_BUILD_TYPE)

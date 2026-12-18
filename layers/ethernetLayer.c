@@ -25,7 +25,12 @@ uint16_t parse_ethernet(const unsigned char* buffer, int size, int* header_len, 
         return 0; 
     }
 
-    struct ether_header *eth = (struct ether_header *)buffer;
+    // Copy the header out instead of casting the buffer: packet data is only
+    // byte-aligned, and dereferencing a misaligned struct pointer is undefined
+    // behavior (works on x86, can fault on ARM). memcpy compiles to plain loads.
+    struct ether_header eth_copy;
+    memcpy(&eth_copy, buffer, sizeof(eth_copy));
+    const struct ether_header *eth = &eth_copy;
     *header_len = sizeof(struct ether_header);
 
     // Fill Metadata

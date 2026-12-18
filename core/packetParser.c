@@ -19,10 +19,13 @@ void set_monitor_mode(int enabled) {
     g_is_monitor_mode = enabled;
 }
 
-void process_packet(const unsigned char* buffer, int size) {
+void process_packet(const unsigned char* buffer, int caplen, int wire_len) {
     PacketMetadata meta;
     memset(&meta, 0, sizeof(PacketMetadata));
-    meta.packet_size = size;
+    // Report the real on-the-wire size: caplen is capped by the ring frame
+    // (~2 KB), so using it would under-count bandwidth for large/GRO packets.
+    meta.packet_size = wire_len;
+    const int size = caplen; // parsers must only ever read caplen bytes
 
     // --- Dispatch Logic ---
     

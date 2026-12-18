@@ -17,33 +17,30 @@
 
 #include "rawSocket.h"
 
-// Internal helper to reduce code duplication
-static int modify_promisc_mode(int sock_fd, const char *interface_name, int enable) {
-    struct ifreq ifr;
-    memset(&ifr, 0, sizeof(ifr));
-    strncpy(ifr.ifr_name, interface_name, IFNAMSIZ - 1);
+// Promiscuous mode through a socket membership (PACKET_MR_PROMISC) instead of
+// toggling IFF_PROMISC with SIOCSIFFLAGS. Two bugs this avoids:
+//  1. The kernel ref-counts the membership and drops it when the socket
+//     closes, so the NIC leaves promiscuous mode even if we crash or get
+//     SIGKILL. The old flag toggle stayed on forever in that case.
+//  2. Clearing IFF_PROMISC on exit also turned promiscuous mode off for any
+//     other tool (tcpdump, a bridge) that had enabled it before us.
+static int set_promisc_membership(int sock_fd, int if_index, int enable) {
+    struct packet_mreq mreq;
+    memset(&mreq, 0, sizeof(mreq));
+    mreq.mr_ifindex = if_index;
+    mreq.mr_type    = PACKET_MR_PROMISC;
 
-    // 1. Get current flags
-    if (ioctl(sock_fd, SIOCGIFFLAGS, &ifr) == -1) {
-        perror("[ERROR] Unable to get interface flags");
+    int opt = enable ? PACKET_ADD_MEMBERSHIP : PACKET_DROP_MEMBERSHIP;
+    if (setsockopt(sock_fd, SOL_PACKET, opt, &mreq, sizeof(mreq)) == -1) {
+        perror(enable ? "[ERROR] Unable to enable promiscuous mode"
+                      : "[ERROR] Unable to disable promiscuous mode");
         return -1;
     }
-
-    // 2. Modify flags
-    if (enable) {
-        ifr.ifr_flags |= IFF_PROMISC;  // Set bit
-    } else {
-        ifr.ifr_flags &= ~IFF_PROMISC; // Clear bit
-    }
-
-    // 3. Write back flags
-    if (ioctl(sock_fd, SIOCSIFFLAGS, &ifr) == -1) {
-        perror("[ERROR] Unable to set interface flags");
-        return -1;
-    }
-
     return 0;
 }
+
+// Interface index of the bound socket, kept for close_raw_socket().
+static int g_if_index = -1;
 
 int create_raw_socket(const char *interface_name)
 {
@@ -80,11 +77,12 @@ int create_raw_socket(const char *interface_name)
         return -1;
     }
 
-    // 4. Enable Promiscuous Mode
-    if (modify_promisc_mode(sock_fd, interface_name, 1) == -1) {
+    // 4. Enable Promiscuous Mode (auto-reverted by the kernel on close/crash)
+    if (set_promisc_membership(sock_fd, if_index, 1) == -1) {
         close(sock_fd);
         return -1;
     }
+    g_if_index = if_index;
 
     return sock_fd;
 }
@@ -93,7 +91,10 @@ void close_raw_socket(int sock_fd, const char *interface_name) {
     if (sock_fd != -1) {
         // Restore interface to normal mode (Disable Promisc)
         printf("[INFO] Disabling promiscuous mode on %s...\n", interface_name);
-        modify_promisc_mode(sock_fd, interface_name, 0);
+        if (g_if_index >= 0) {
+            set_promisc_membership(sock_fd, g_if_index, 0); // close() would also drop it
+            g_if_index = -1;
+        }
         
         close(sock_fd);
     }

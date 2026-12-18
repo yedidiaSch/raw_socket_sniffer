@@ -7,6 +7,7 @@
 #include <netinet/ip.h>
 #include <netinet/ip6.h>
 #include <arpa/inet.h>
+#include <string.h>
 #include "networkLayer.h"
 #include "logger.h"
 
@@ -23,7 +24,12 @@ uint8_t parse_ip(const unsigned char* buffer, int size, int* header_len, PacketM
     // Safety check
     if (size < (int)sizeof(struct iphdr)) return 0;
 
-    struct iphdr *iph = (struct iphdr *)buffer;
+    // Copy the header out instead of casting the buffer: packet data is only
+    // byte-aligned, and dereferencing a misaligned struct pointer is undefined
+    // behavior (works on x86, can fault on ARM). memcpy compiles to plain loads.
+    struct iphdr ip_copy;
+    memcpy(&ip_copy, buffer, sizeof(ip_copy));
+    const struct iphdr *iph = &ip_copy;
 
     // Validate IHL before trusting it. IHL is a 4-bit field counting 32-bit
     // words; the legal range is 5 (20-byte minimum header) to 15. A forged
@@ -59,7 +65,9 @@ uint8_t parse_ipv6(const unsigned char* buffer, int size, int* header_len, Packe
     // Safety check
     if (size < (int)sizeof(struct ip6_hdr)) return 0;
 
-    struct ip6_hdr *ip6h = (struct ip6_hdr *)buffer;
+    struct ip6_hdr ip6_copy; // see parse_ip: no misaligned casts
+    memcpy(&ip6_copy, buffer, sizeof(ip6_copy));
+    const struct ip6_hdr *ip6h = &ip6_copy;
 
     // Fill Metadata
     meta->ip_version = 6;

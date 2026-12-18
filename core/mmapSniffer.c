@@ -8,6 +8,7 @@
 #include "logger.h"
 
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -134,7 +135,12 @@ void start_zero_copy_capture(int sock_fd) {
 
         // --- POLLING: Wait for the Kernel to give us data ---
         // Check Status Bit: If TP_STATUS_USER (1) is NOT set, the frame belongs to Kernel.
-        if ((header->tp_status & TP_STATUS_USER) == 0) {
+        // Acquire load: the kernel fills the frame, then sets TP_STATUS_USER.
+        // Without acquire ordering the CPU/compiler may read packet bytes
+        // that were loaded before the status flip (stale data). x86 TSO hides
+        // this in practice; ARM does not. Same rule as any producer/consumer ring.
+        uint32_t status = __atomic_load_n(&header->tp_status, __ATOMIC_ACQUIRE);
+        if ((status & TP_STATUS_USER) == 0) {
             // No data ready. Sleep efficiently.
             int ret = poll(&pfd, 1, 100); // 100ms timeout
             if (ret < 0) {
@@ -147,7 +153,7 @@ void start_zero_copy_capture(int sock_fd) {
         // --- PROCESSING: Data is ready in User Space ---
         
         // Safety check for packet loss (throttled — see comment above)
-        if (header->tp_status & TP_STATUS_LOSING) {
+        if (status & TP_STATUS_LOSING) {
             pending_drops++;
             time_t now = time(NULL);
             if (now - last_drop_log >= 1) {
@@ -163,11 +169,13 @@ void start_zero_copy_capture(int sock_fd) {
         unsigned char *packet_ptr = (unsigned char *)header + header->tp_mac;
         
         // Dispatch to our parser (The "Traffic Cop")
-        // Note: tp_snaplen is the captured length
-        process_packet(packet_ptr, header->tp_snaplen);
+        // tp_snaplen = bytes captured into the frame, tp_len = original size
+        process_packet(packet_ptr, header->tp_snaplen, header->tp_len);
 
         // --- HANDSHAKE: Return Frame to Kernel ---
-        header->tp_status = TP_STATUS_KERNEL;
+        // Release store: all our reads of this frame complete before the
+        // kernel is allowed to overwrite it.
+        __atomic_store_n(&header->tp_status, TP_STATUS_KERNEL, __ATOMIC_RELEASE);
         
         // Advance Ring Pointer
         frame_idx = (frame_idx + 1) % ring_ctx.req.tp_frame_nr;

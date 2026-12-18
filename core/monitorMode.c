@@ -202,7 +202,9 @@ static int mhz_to_channel(int freq) {
     if (freq < 2400 || freq > 7125) return 0;
     if (freq == 2484) return 14;                 // 2.4 GHz channel 14 (special)
     if (freq < 2484) return (freq - 2407) / 5;   // 2.4 GHz channels 1-13
-    if (freq >= 5925) return (freq - 5950) / 5;  // 6 GHz band (WiFi 6E)
+    if (freq == 5935) return 2;                  // 6 GHz channel 2 (sits below the 5950 base)
+    if (freq >= 5955) return (freq - 5950) / 5;  // 6 GHz band (WiFi 6E): 1, 5, 9 ... 233
+    if (freq >= 5925) return 0;                  // 5925-5950 holds no other 6 GHz channel
     return (freq - 5000) / 5;                    // 5 GHz band
 }
 

@@ -9,6 +9,7 @@
 #include <netinet/ip_icmp.h>
 #include <netinet/icmp6.h>
 #include <arpa/inet.h>
+#include <string.h>
 #include "transportLayer.h"
 #include "logger.h"
 
@@ -25,7 +26,9 @@ void parse_tcp(const unsigned char* buffer, int size, PacketMetadata* meta) {
         return;
     }
 
-    struct tcphdr *tcph = (struct tcphdr *)buffer;
+    struct tcphdr tcph_copy; // copy out: packet data is not aligned for this struct
+    memcpy(&tcph_copy, buffer, sizeof(tcph_copy));
+    const struct tcphdr *tcph = &tcph_copy;
 
     meta->src_port = ntohs(tcph->source);
     meta->dest_port = ntohs(tcph->dest);
@@ -63,7 +66,9 @@ void parse_udp(const unsigned char* buffer, int size, PacketMetadata* meta) {
         return;
     }
 
-    struct udphdr *udph = (struct udphdr *)buffer;
+    struct udphdr udph_copy; // copy out: packet data is not aligned for this struct
+    memcpy(&udph_copy, buffer, sizeof(udph_copy));
+    const struct udphdr *udph = &udph_copy;
 
     meta->src_port = ntohs(udph->source);
     meta->dest_port = ntohs(udph->dest);
@@ -81,7 +86,9 @@ void parse_icmp(const unsigned char* buffer, int size, PacketMetadata* meta) {
         return;
     }
 
-    struct icmphdr *icmph = (struct icmphdr *)buffer;
+    struct icmphdr icmph_copy; // copy out: packet data is not aligned for this struct
+    memcpy(&icmph_copy, buffer, sizeof(icmph_copy));
+    const struct icmphdr *icmph = &icmph_copy;
 
     meta->icmp_type = icmph->type;
     meta->icmp_code = icmph->code;
@@ -99,7 +106,9 @@ void parse_icmpv6(const unsigned char* buffer, int size, PacketMetadata* meta) {
         return;
     }
 
-    struct icmp6_hdr *icmp6h = (struct icmp6_hdr *)buffer;
+    struct icmp6_hdr icmp6h_copy; // copy out: packet data is not aligned for this struct
+    memcpy(&icmp6h_copy, buffer, sizeof(icmp6h_copy));
+    const struct icmp6_hdr *icmp6h = &icmp6h_copy;
 
     meta->icmp_type = icmp6h->icmp6_type;
     meta->icmp_code = icmp6h->icmp6_code;

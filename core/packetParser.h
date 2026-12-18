@@ -22,9 +22,11 @@ void set_monitor_mode(int enabled);
  * If monitor mode is enabled, it calls the Monitor Mode handler.
  * Otherwise, it assumes Ethernet framing (Managed Mode) and calls the Managed Mode handler.
  *
- * @param buffer Pointer to the start of the packet data (Zero-Copy safe).
- * @param size Total size of the received packet in bytes.
+ * @param buffer   Pointer to the start of the packet data (Zero-Copy safe).
+ * @param caplen   Bytes actually present in `buffer` (bounded by the ring frame size).
+ * @param wire_len Original length of the packet on the wire; used for statistics.
+ *                 Can exceed caplen when the packet was truncated to fit the frame.
  */
-void process_packet(const unsigned char* buffer, int size);
+void process_packet(const unsigned char* buffer, int caplen, int wire_len);
 
 #endif // PACKETPARSER_H
