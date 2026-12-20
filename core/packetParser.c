@@ -9,8 +9,9 @@
 #include "monitorMode.h"
 #include "managedMode.h"
 #include "logger.h"
-#include "udp_sender.h"
+#include "dashboard_sender.h"
 #include "Types.h"
+#include "netStats.h"
 
 // Flag set by main.c based on interface type
 static int g_is_monitor_mode = 0;
@@ -38,17 +39,31 @@ void process_packet(const unsigned char* buffer, int caplen, int wire_len) {
         parse_managed_packet(buffer, size, &meta);
     }
 
-    // --- Feedback-loop guard ---
-    // Sniffing an interface that also carries our own dashboard UDP traffic
-    // (most obviously loopback) re-captures every emitted metadata packet and
-    // amplifies exponentially. Drop those before they hit the logger.
-    if (!g_is_monitor_mode && meta.l3_protocol == IPPROTO_UDP &&
-        (meta.src_port == DASHBOARD_UDP_PORT || meta.dest_port == DASHBOARD_UDP_PORT)) {
+    // --- Feedback-loop guard (UDP transport only) ---
+    // With the default Unix-socket transport the dashboard traffic never
+    // touches an interface. With udp:HOST:PORT, sniffing an interface that
+    // carries it would re-capture every emitted message and amplify, so drop
+    // datagrams to/from that port before they reach the stats or the logger.
+    const int dash_port = dashboard_udp_port();
+    if (dash_port && !g_is_monitor_mode && meta.l3_protocol == IPPROTO_UDP &&
+        (meta.src_port == dash_port || meta.dest_port == dash_port)) {
         return;
     }
 
     // --- Final Reporting ---
 
-    // Log all packets to the dashboard (UDP)
-    log_packet(&meta);
+    if (g_is_monitor_mode) {
+        // 802.11 runs at tens of Mbps and the dashboard builds its WiFi
+        // inventory and RSSI history from individual frames: keep sending all.
+        log_packet(&meta);
+        return;
+    }
+
+    // Managed mode: data plane / control plane split. Every packet updates
+    // the C-side aggregates; only a capped, evenly spread sample is sent
+    // to the dashboard for the live stream. Statistics travel in the
+    // once-per-second net_summary instead of one JSON per packet.
+    if (netstats_observe(&meta)) {
+        log_packet(&meta);
+    }
 }

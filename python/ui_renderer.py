@@ -42,7 +42,7 @@ def create_layout():
     )
     
     layout["header"].update(Panel(Text("📡 WiFi & Network Sniffer Dashboard", justify="center", style="bold white"), style="bold blue"))
-    layout["footer"].update(Panel(Text("Running on Localhost:5005 | Press Ctrl+C to Exit", justify="center", style="dim")))
+    layout["footer"].update(Panel(Text("Press Ctrl+C to Exit", justify="center", style="dim")))
     
     return layout
 

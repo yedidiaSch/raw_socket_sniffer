@@ -3,6 +3,8 @@
 #include "packetParser.h"
 #include "logger.h"
 #include "deviceTracker.h"
+#include "netStats.h"
+#include "dashboard_sender.h"
 #include <stdio.h>
 #include <signal.h>
 #include <string.h>
@@ -17,16 +19,34 @@ void handle_signal(int signal) {
     keep_running = 0;
 }
 
+static void usage(const char* prog) {
+    printf("Usage: %s <interface> [--dashboard ENDPOINT]\n"
+           "  ENDPOINT: unix:@NAME (default %s), unix:/PATH, or udp:HOST:PORT\n",
+           prog, DASHBOARD_DEFAULT_ENDPOINT);
+}
+
 int main(int argc, char** argv) {
     // Disable stdout buffering for immediate log output
     setbuf(stdout, NULL);
-    
-    if (argc != 2) {
-        printf("Usage: %s <interface>\n", argv[0]);
+
+    const char* interface = NULL;
+    const char* endpoint = NULL;   // NULL -> DASHBOARD_DEFAULT_ENDPOINT
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--dashboard") == 0 && i + 1 < argc) {
+            endpoint = argv[++i];
+        } else if (argv[i][0] != '-' && !interface) {
+            interface = argv[i];
+        } else {
+            usage(argv[0]);
+            return 1;
+        }
+    }
+    if (!interface) {
+        usage(argv[0]);
         return 1;
     }
 
-    init_logger();
+    if (init_logger(endpoint) != 0) return 1;
 
     // Handle both Ctrl+C (SIGINT) and `kill` (SIGTERM) so the capture loop
     // exits cleanly: promiscuous mode is restored, the ring is unmapped, and
@@ -40,17 +60,22 @@ int main(int argc, char** argv) {
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
-    const char* interface = argv[1];
-    
     // Detect monitor mode using Kernel IOCTL (Robust)
     int is_monitor = is_interface_monitor_mode(interface);
     set_monitor_mode(is_monitor);
 
     // Stateful WiFi device inventory + security analysis (monitor mode).
     tracker_init();
+
+    // Managed mode: flow table + per-second summaries (data/control split).
+    if (!is_monitor && netstats_init(NETSTATS_DEFAULT_FLOWS) != 0) {
+        fprintf(stderr, "[ERROR] Could not allocate the flow table\n");
+        return 1;
+    }
     
     log_message("[INFO] Initializing Sniffer on %s (%s mode)...\n", 
                 interface, is_monitor ? "Monitor" : "Managed");
+    log_message("[INFO] Dashboard endpoint: %s\n", dashboard_endpoint());
 
     // 1. Create Socket (Standard)
     int sock_fd = create_raw_socket(interface);
@@ -72,6 +97,7 @@ int main(int argc, char** argv) {
     }
 
     // 5. Cleanup
+    netstats_free();
     cleanup_zero_copy_ring();
     close_raw_socket(sock_fd, interface);
     cleanup_logger();

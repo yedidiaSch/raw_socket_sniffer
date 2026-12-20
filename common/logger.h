@@ -9,12 +9,16 @@
 #include "Types.h"
 
 /**
- * @brief Initializes the logger thread and UDP sender.
- * 
- * Starts a background thread that consumes messages from the log queue
- * and prints them to stdout. Also initializes UDP sender.
+ * @brief Initializes the logger thread and the dashboard sender.
+ *
+ * Starts a background thread that consumes messages from the log queue,
+ * prints text messages to stdout and sends packet samples to the dashboard.
+ *
+ * @param dashboard_endpoint_spec Endpoint spec (see dashboard_sender.h);
+ *        NULL selects DASHBOARD_DEFAULT_ENDPOINT.
+ * @return 0 on success, -1 if the endpoint is invalid.
  */
-void init_logger();
+int init_logger(const char* dashboard_endpoint_spec);
 
 /**
  * @brief Cleans up logger resources and stops the thread.

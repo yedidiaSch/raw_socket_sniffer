@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-simulate.py — feed the dashboard with synthetic UDP traffic.
+simulate.py — feed the dashboard with synthetic sniffer messages.
 
 Lets you test the web GUI (or the rich TUI) WITHOUT root or a WiFi adapter:
-it sends the same JSON messages the C sniffer emits to 127.0.0.1:5005 —
+it sends the same JSON messages the C sniffer emits, to the same endpoint
+(default unix:@sniffer-dashboard; override with --dashboard or $SNIFFER_DASHBOARD) —
 beacons/probes (drive the inventory + RSSI chart) and a periodic
 security_report with full aps[]/clients[] + findings (drive the threats panel
 and authoritative badges).
@@ -16,13 +17,17 @@ Usage:
     # open http://127.0.0.1:8080
 """
 
+import argparse
 import json
+import os
 import random
-import socket
+import sys
 import time
 
-ADDR = ("127.0.0.1", 5005)
-sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import dashboard_endpoint  # noqa: E402
+
+sock, ADDR = None, None
 
 # (bssid, ssid, channel, base_rssi, encrypted)
 # Placeholder names and MACs: only the OUI (vendor prefix) is real, because
@@ -48,7 +53,10 @@ def jitter(base):
 
 
 def send(obj):
-    sock.sendto(json.dumps(obj).encode(), ADDR)
+    try:
+        sock.sendto(json.dumps(obj).encode(), ADDR)
+    except (ConnectionRefusedError, FileNotFoundError):
+        pass  # dashboard not running (yet): drop, like the C engine does
 
 
 def send_packets():
@@ -102,13 +110,43 @@ def send_security_report(flood):
           "ap_inventory": aps, "client_inventory": clients})
 
 
+def send_net_summary(t):
+    """Synthetic managed-mode summary (same schema the C engine emits)."""
+    hosts = ["10.0.0.%d" % n for n in (12, 23, 34, 45, 56)]
+    flows = []
+    for n, h in enumerate(hosts):
+        b = int((5 - n) * 2_000_000 * (1 + 0.3 * random.random()))
+        flows.append({"src": h, "dst": "93.184.216.%d" % (10 + n), "sport": 40000 + n,
+                      "dport": (443, 80, 53, 22, 8080)[n], "proto": "UDP" if n == 2 else "TCP",
+                      "pkts": b // 900, "bytes": b})
+    pkts = sum(f["pkts"] for f in flows)
+    byts = sum(f["bytes"] for f in flows)
+    send({"msg_type": "net_summary", "interval_s": 1.0, "pkts": pkts, "bytes": byts,
+          "pps": pkts, "mbps": round(byts * 8 / 1e6, 3),
+          "total_pkts": pkts * t, "total_bytes": byts * t,
+          "active_flows": 1200 + random.randint(0, 50), "flow_capacity": 65536,
+          "flows_untracked": 0, "kernel_pkts": pkts, "kernel_drops": random.choice((0, 0, 0, 12)),
+          "sampled": 50,
+          "protocols": [["TCP", int(pkts * .8), int(byts * .85)], ["UDP", int(pkts * .18), int(byts * .14)],
+                        ["ICMP", int(pkts * .02), int(byts * .01)]],
+          "talkers": [{"ip": f["src"], "pkts": f["pkts"], "bytes": f["bytes"]} for f in flows],
+          "flows": flows})
+
+
 def main():
-    print(f"Simulating sniffer traffic -> {ADDR[0]}:{ADDR[1]}  (Ctrl+C to stop)")
+    global sock, ADDR
+    ap = argparse.ArgumentParser(description="Feed the dashboards synthetic sniffer data")
+    ap.add_argument("--dashboard", help="endpoint (default: unix:@sniffer-dashboard)")
+    endpoint = dashboard_endpoint.resolve(ap.parse_args().dashboard)
+    sock, ADDR = dashboard_endpoint.open_sender(endpoint)
+    print(f"Simulating sniffer traffic -> {endpoint}  (Ctrl+C to stop)")
     tick = 0
     while True:
         send_packets()
         if tick % 16 == 0:                      # ~every 5s at 0.3s cadence
             send_security_report(flood=(tick % 64 == 0))  # flood pulse occasionally
+        if tick % 3 == 0:                       # ~1 Hz, like the C engine
+            send_net_summary(tick // 3 + 1)
         tick += 1
         time.sleep(0.3)
 

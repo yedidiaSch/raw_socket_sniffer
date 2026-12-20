@@ -29,8 +29,10 @@ set(CORE_SOURCES
     layers/networkLayer.c
     layers/transportLayer.c
     analysis/deviceTracker.c
+    analysis/flowTable.c
+    analysis/netStats.c
     common/logger.c
-    common/udp_sender.c
+    common/dashboard_sender.c
 )
 
 find_package(Threads REQUIRED)
@@ -63,6 +65,22 @@ if(SNIFFER_BUILD_TESTS)
     target_link_options(test_parsers PRIVATE -fsanitize=address,undefined)
     target_link_libraries(test_parsers PRIVATE Threads::Threads)
     add_test(NAME parsers COMMAND test_parsers)
+
+    add_executable(test_flowtable tests/test_flowtable.c ${CORE_SOURCES})
+    target_include_directories(test_flowtable PRIVATE
+        $<TARGET_PROPERTY:sniffer_core,INTERFACE_INCLUDE_DIRECTORIES>)
+    target_compile_options(test_flowtable PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(test_flowtable PRIVATE -fsanitize=address,undefined)
+    target_link_libraries(test_flowtable PRIVATE Threads::Threads)
+    add_test(NAME flowtable COMMAND test_flowtable)
+
+    add_executable(test_dashboard_sender tests/test_dashboard_sender.c ${CORE_SOURCES})
+    target_include_directories(test_dashboard_sender PRIVATE
+        $<TARGET_PROPERTY:sniffer_core,INTERFACE_INCLUDE_DIRECTORIES>)
+    target_compile_options(test_dashboard_sender PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(test_dashboard_sender PRIVATE -fsanitize=address,undefined)
+    target_link_libraries(test_dashboard_sender PRIVATE Threads::Threads)
+    add_test(NAME dashboard_sender COMMAND test_dashboard_sender)
 endif()
 
 # Build type configuration
@@ -72,7 +90,22 @@ endif()
 
 # Debug flags
 set(CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG} -g -O0 -DDEBUG")
-set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} -O2")
+set(CMAKE_C_FLAGS_RELEASE "-O3 -DNDEBUG")
+
+# Link-time optimization lets the compiler inline the per-layer parsers into
+# the capture loop across translation units.
+include(CheckIPOSupported)
+check_ipo_supported(RESULT HAVE_IPO OUTPUT IPO_MSG)
+if(HAVE_IPO AND CMAKE_BUILD_TYPE STREQUAL "Release")
+    set_property(TARGET sniffer_core ${PROJECT_NAME} PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+endif()
+
+# -march=native: enables SSE4.2 CRC32 hashing in the flow table, among others.
+# Off by default so a binary built here still runs on an older CPU.
+option(SNIFFER_NATIVE "Optimize for the build machine (-march=native)" OFF)
+if(SNIFFER_NATIVE)
+    target_compile_options(sniffer_core PUBLIC -march=native)
+endif()
 
 # Installation rules
 install(TARGETS ${PROJECT_NAME}
@@ -92,3 +125,10 @@ add_custom_target(run
     USES_TERMINAL
 )
 
+
+# --- Offline hot-path benchmark (no root): ./build/bench_pipeline ---
+add_executable(bench_pipeline bench/bench_pipeline.c)
+target_link_libraries(bench_pipeline PRIVATE sniffer_core)
+if(HAVE_IPO AND CMAKE_BUILD_TYPE STREQUAL "Release")
+    set_property(TARGET bench_pipeline PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+endif()

@@ -92,6 +92,28 @@
         </table>
       </div>
     </section>
+    <section class="card area-net hidden" id="net-card">
+      <div class="card-head">
+        <h2>Network <small>managed mode · aggregated in C, 1 Hz</small></h2>
+      </div>
+      <div class="net-kpis" id="net-kpis"></div>
+      <div class="net-body">
+        <div class="table-wrap">
+          <table id="flow-table">
+            <thead><tr>
+              <th>Top flows (last second)</th><th>Proto</th><th class="num">Pkts</th><th class="num">Bytes</th>
+            </tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div>
+          <h3 class="sub">Protocols</h3>
+          <ul id="proto-list" class="bars"></ul>
+          <h3 class="sub">Top talkers</h3>
+          <ul id="talker-list" class="bars"></ul>
+        </div>
+      </div>
+    </section>
   </main>
 
   <script src="/static/app.js"></script>

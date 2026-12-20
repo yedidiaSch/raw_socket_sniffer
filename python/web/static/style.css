@@ -68,7 +68,8 @@ body {
   grid-template-areas:
     "rssi   chan"
     "aps    threats"
-    "clients stream";
+    "clients stream"
+    "net     net";
 }
 .area-rssi    { grid-area: rssi; }
 .area-chan    { grid-area: chan; }
@@ -76,11 +77,12 @@ body {
 .area-threats { grid-area: threats; }
 .area-clients { grid-area: clients; }
 .area-stream  { grid-area: stream; }
+.area-net     { grid-area: net; }
 
 @media (max-width: 900px) {
   .grid {
     grid-template-columns: 1fr;
-    grid-template-areas: "rssi" "chan" "aps" "threats" "clients" "stream";
+    grid-template-areas: "rssi" "chan" "aps" "threats" "clients" "stream" "net";
   }
 }
 
@@ -158,3 +160,17 @@ tbody tr:hover { background: var(--panel-2); }
 .p-TCP { color: #58a6ff; }
 .p-UDP { color: #ff9e64; }
 .p-ARP { color: var(--priv); }
+
+/* ---------- network (managed mode) ---------- */
+.hidden { display: none !important; }
+.net-kpis { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 10px; }
+.net-kpi { border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; font-size: 12px; }
+.net-kpi b { font-size: 15px; margin-right: 4px; }
+.net-kpi.bad { border-color: #f85149; color: #f85149; }
+.net-body { display: grid; grid-template-columns: 2fr 1fr; gap: 14px; }
+@media (max-width: 900px) { .net-body { grid-template-columns: 1fr; } }
+h3.sub { font-size: 12px; margin: 4px 0 6px; opacity: .8; }
+ul.bars { list-style: none; margin: 0 0 10px; padding: 0; font-size: 12px; }
+ul.bars li { position: relative; padding: 2px 6px; margin: 2px 0; display: flex; justify-content: space-between; }
+ul.bars li .bar { position: absolute; inset: 0 auto 0 0; background: rgba(45,212,191,.15); border-radius: 3px; z-index: 0; }
+ul.bars li span { position: relative; z-index: 1; }

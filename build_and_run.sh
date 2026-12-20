@@ -135,7 +135,7 @@ sudo ./build/Sniffer $CURRENT_INTERFACE > sniffer.log 2>&1 &
 SNIFFER_PID=$!
 
 # --- Launch the chosen dashboard (foreground; Ctrl+C triggers cleanup) ---
-# Only one consumer can bind UDP 5005, so we run exactly one dashboard.
+# Only one consumer can bind the dashboard endpoint, so we run exactly one.
 if [ "$DASH_CHOICE" == "2" ]; then
     echo "Starting Terminal Dashboard (TUI)..."
     python3 python/app.py

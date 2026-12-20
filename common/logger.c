@@ -12,7 +12,7 @@
 #include <time.h>
 #include <stdatomic.h>
 #include "logger.h"
-#include "udp_sender.h"
+#include "dashboard_sender.h"
 
 // --- Queue Structure ---
 typedef enum {
@@ -136,7 +136,7 @@ static void* logger_worker(void* arg) {
         if (node->type == LOG_TYPE_TEXT) {
             printf("%s", node->data.message);
         } else if (node->type == LOG_TYPE_PACKET) {
-            send_udp_metadata(&node->data.packet);
+            send_dashboard_metadata(&node->data.packet);
         }
 
         // Return the node to the pool for reuse.
@@ -147,11 +147,10 @@ static void* logger_worker(void* arg) {
     return NULL;
 }
 
-void init_logger() {
-    if (logger_running) return;
+int init_logger(const char* dashboard_endpoint_spec) {
+    if (logger_running) return 0;
 
-    // Initialize UDP sender
-    init_udp_sender("127.0.0.1", DASHBOARD_UDP_PORT);
+    if (init_dashboard_sender(dashboard_endpoint_spec) != 0) return -1;
 
     pool_init();
 
@@ -160,6 +159,7 @@ void init_logger() {
         perror("Failed to create logger thread");
         exit(1);
     }
+    return 0;
 }
 
 void cleanup_logger() {
@@ -169,7 +169,7 @@ void cleanup_logger() {
     pthread_mutex_unlock(&queue_mutex);
 
     pthread_join(logger_thread, NULL);
-    close_udp_sender();
+    close_dashboard_sender();
 }
 
 void log_message(const char* fmt, ...) {
