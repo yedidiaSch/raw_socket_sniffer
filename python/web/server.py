@@ -184,7 +184,8 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Sniffer web dashboard")
     ap.add_argument("--dashboard", help="sniffer endpoint (default: %s)"
                     % dashboard_endpoint.DEFAULT_ENDPOINT)
+    ap.add_argument("--port", type=int, default=8080, help="HTTP port on 127.0.0.1 (default: 8080)")
     args = ap.parse_args()
     if args.dashboard:
         os.environ[dashboard_endpoint.ENV_VAR] = args.dashboard
-    uvicorn.run(app, host="127.0.0.1", port=8080)
+    uvicorn.run(app, host="127.0.0.1", port=args.port)

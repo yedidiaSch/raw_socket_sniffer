@@ -31,9 +31,18 @@ A Linux packet analyzer with a zero-copy capture engine written in C. It parses 
 ## Quick start
 
 ```bash
-sudo apt install build-essential cmake aircrack-ng python3-venv
-./build_and_run.sh          # builds, picks interface/mode, launches the dashboard
+sudo apt install build-essential cmake python3-venv
+./run.sh                    # builds, starts sniffer + web dashboard, opens the browser; Ctrl+C stops both
 ```
+
+`run.sh` picks the interface of the default route and a free port from 8080. Options:
+```bash
+./run.sh wlp2s0                 # a specific interface
+./run.sh wlp2s0 --workers 2     # anything after the interface goes to the sniffer
+./run.sh --tui                  # terminal dashboard instead of the browser
+./run.sh --port 8090 --no-browser
+```
+WiFi monitor mode (airmon-ng, channel hopping, drops the connection while running): `./build_and_run.sh`.
 
 Manual:
 ```bash
