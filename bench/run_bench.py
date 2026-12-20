@@ -182,7 +182,7 @@ def mode_wifi(a):
     the generator's ground truth on every run."""
     exe = os.path.join(a.build_dir, "Sniffer")
     if not os.path.exists(exe): raise SystemExit("missing %s (build first)" % exe)
-    if a.tiny:    scales, npk, loops = [(8, 10)], 3000, 1
+    if a.tiny:    scales, npk, loops = [(12, 10)], 3000, 1
     elif a.quick: scales, npk, loops = [(24, 40), (256, 512)], 200_000, 3
     else:         scales, npk, loops = [(24, 40), (128, 256), (256, 512), (500, 1000)], 500_000, 5
     keys = ["aps", "clients", "open_networks", "evil_twins", "hidden", "karma", "mac_leaks", "deauth_sources", "deauth_flood"]

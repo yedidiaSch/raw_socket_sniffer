@@ -43,6 +43,8 @@ sudo apt install build-essential cmake python3-venv
 ./run.sh --port 8090 --no-browser
 ./run.sh --monitor              # WiFi analyzer: monitor mode + channel hopping (drops this card's connection)
 ./run.sh --monitor --channel 6  # stay on one channel
+./run.sh --monitor --hop main   # hop 1,6,11 only; --hop 5 / all add 5 GHz; or a list: --hop 1,6,36
+./run.sh --monitor --dwell 0.5  # seconds per channel while hopping (default 0.25)
 ```
 `--monitor` needs `iw` and `airmon-ng` (aircrack-ng). Ctrl+C puts the card back in managed mode and restarts
 NetworkManager. The interactive `./build_and_run.sh` still works too.

@@ -93,19 +93,31 @@ void parse_monitor_packet(const unsigned char* buffer, int size, PacketMetadata*
         // Parse Tagged Parameters to find the SSID (Tag 0). real_ssid keeps the
         // true network name ("" when hidden or wildcard) for the tracker, while
         // meta->ssid carries display markers for the dashboard.
+        //
+        // The AP's own channel comes from the DS Parameter Set (tag 3) or, on
+        // 5 GHz where tag 3 is often absent, the HT Operation primary channel
+        // (tag 61). The radiotap channel is only where the radio was tuned
+        // when it heard the frame: on 2.4 GHz neighbouring channels overlap,
+        // so one AP would otherwise show up on 10, 11 and 12.
         char real_ssid[33] = "";
+        int have_ssid_tag = 0, ds_channel = 0, ht_channel = 0;
         if (is_ssid_frame && body_offset < size) {
             while (body_offset + 2 <= size) {
                 uint8_t tag_id = buffer[body_offset];
                 uint8_t tag_len = buffer[body_offset + 1];
                 if (body_offset + 2 + tag_len > size) break;
 
-                if (tag_id == 0) { // SSID Tag
+                if (tag_id == 3 && tag_len >= 1) ds_channel = buffer[body_offset + 2];
+                if (tag_id == 61 && tag_len >= 1) ht_channel = buffer[body_offset + 2];
+
+                if (tag_id == 0 && !have_ssid_tag) { // SSID Tag
+                    have_ssid_tag = 1;
                     // Cap to ssid buffer minus the terminator. memset above
                     // already zeroed the whole buffer, so the explicit NUL is
                     // belt-and-suspenders.
                     size_t max_ssid = sizeof(meta->ssid) - 1;
                     size_t copy_len = (tag_len < max_ssid) ? tag_len : max_ssid;
+                    if (copy_len > sizeof(real_ssid) - 1) copy_len = sizeof(real_ssid) - 1;
                     if (copy_len > 0) {
                         memcpy(meta->ssid, buffer + body_offset + 2, copy_len);
                         meta->ssid[copy_len] = '\0';
@@ -114,17 +126,20 @@ void parse_monitor_packet(const unsigned char* buffer, int size, PacketMetadata*
                     } else {
                         snprintf(meta->ssid, sizeof(meta->ssid), (subtype == 4) ? "[BROADCAST]" : "<HIDDEN>");
                     }
-
-                    // Log relevant WiFi events
-                    log_message("[%s] [%02X:%02X:%02X:%02X:%02X:%02X] -> '%s' | CH:%d | PWR:%d\n",
-                                packet_type,
-                                meta->src_mac[0], meta->src_mac[1], meta->src_mac[2],
-                                meta->src_mac[3], meta->src_mac[4], meta->src_mac[5],
-                                meta->ssid, meta->channel, meta->signal_dbm);
-                    break;
                 }
                 body_offset += 2 + tag_len;
             }
+        }
+        if (subtype == 8 || subtype == 5) {
+            const int ie_channel = ds_channel ? ds_channel : ht_channel;
+            if (ie_channel > 0 && ie_channel <= 233) meta->channel = ie_channel;
+        }
+        if (have_ssid_tag) {
+            log_message("[%s] [%02X:%02X:%02X:%02X:%02X:%02X] -> '%s' | CH:%d | PWR:%d\n",
+                        packet_type,
+                        meta->src_mac[0], meta->src_mac[1], meta->src_mac[2],
+                        meta->src_mac[3], meta->src_mac[4], meta->src_mac[5],
+                        meta->ssid, meta->channel, meta->signal_dbm);
         }
 
         // Feed the stateful device tracker (Addr2 = transmitter = BSSID for
@@ -136,7 +151,7 @@ void parse_monitor_packet(const unsigned char* buffer, int size, PacketMetadata*
             tracker_observe_probe_req(meta->src_mac, real_ssid, meta->signal_dbm);
         } else if (subtype == 5) {
             tracker_observe_probe_resp(meta->src_mac, real_ssid, meta->channel,
-                                       meta->signal_dbm);
+                                       meta->signal_dbm, privacy);
         }
     }
 

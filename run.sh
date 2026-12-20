@@ -9,13 +9,15 @@
 #   ./run.sh --port 8090 --no-browser
 #   ./run.sh --monitor                # WiFi analyzer: card in monitor mode, channel hopping
 #   ./run.sh --monitor --channel 6    # stay on one channel
+#   ./run.sh --monitor --hop main     # hop 1,6,11 only (longer on each); also: 2.4 (default), 5, all, or 1,6,36
+#   ./run.sh --monitor --dwell 0.5    # seconds on each channel while hopping (default 0.25)
 #
 # --monitor takes the WiFi card off the network while it runs (airmon-ng check kill);
 # Ctrl+C puts it back in managed mode and restarts NetworkManager.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
-IFACE="" PORT="" TUI=0 BROWSER=1 MONITOR=0 CHANNEL="" SNIFFER_ARGS=()
+IFACE="" PORT="" TUI=0 BROWSER=1 MONITOR=0 CHANNEL="" HOP="2.4" DWELL="0.25" SNIFFER_ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --tui)        TUI=1 ;;
@@ -23,7 +25,9 @@ while [ $# -gt 0 ]; do
         --port)       PORT="${2:?--port needs a number}"; shift ;;
         --monitor)    MONITOR=1 ;;
         --channel)    CHANNEL="${2:?--channel needs a number}"; MONITOR=1; shift ;;
-        -h|--help)    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --hop)        HOP="${2:?--hop needs 2.4, 5, all, main or a list like 1,6,11}"; MONITOR=1; shift ;;
+        --dwell)      DWELL="${2:?--dwell needs seconds, e.g. 0.5}"; MONITOR=1; shift ;;
+        -h|--help)    sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*)           SNIFFER_ARGS+=("$1") ;;
         *)            if [ -z "$IFACE" ]; then IFACE="$1"; else SNIFFER_ARGS+=("$1"); fi ;;
     esac
@@ -53,6 +57,17 @@ if [ "$MONITOR" = 1 ]; then
         command -v airmon-ng >/dev/null || fail "--monitor needs airmon-ng (sudo apt install aircrack-ng)"
     fi
     case "$CHANNEL" in ""|[0-9]|[0-9][0-9]|[0-9][0-9][0-9]) ;; *) fail "--channel needs a channel number, e.g. 6" ;; esac
+    CH24="1 2 3 4 5 6 7 8 9 10 11 12 13"
+    CH5="36 40 44 48 149 153 157 161 165"          # non-DFS 5 GHz channels
+    case "$HOP" in
+        2.4|24) HOP_CHANNELS="$CH24" ;;
+        main)   HOP_CHANNELS="1 6 11" ;;
+        5)      HOP_CHANNELS="$CH5" ;;
+        all)    HOP_CHANNELS="$CH24 $CH5" ;;
+        *)      [[ "$HOP" =~ ^[0-9]+(,[0-9]+)*$ ]] || fail "--hop needs 2.4, 5, all, main or a list like 1,6,36"
+                HOP_CHANNELS="${HOP//,/ }" ;;
+    esac
+    [[ "$DWELL" =~ ^[0-9]*\.?[0-9]+$ ]] || fail "--dwell needs seconds, e.g. 0.5"
 fi
 
 # --- build (incremental; Release the first time) ---
@@ -123,10 +138,18 @@ if [ "$MONITOR" = 1 ]; then
         say "fixed on channel $CHANNEL"
         sudo iw dev "$CAP_IFACE" set channel "$CHANNEL" || fail "cannot set channel $CHANNEL on $CAP_IFACE"
     else
-        say "hopping channels 1-13 (5 per second)"
+        # keep only the channels this card accepts (no 5 GHz on some cards, regulatory limits)
+        OK_CHANNELS=""
+        for c in $HOP_CHANNELS; do
+            sudo iw dev "$CAP_IFACE" set channel "$c" 2>/dev/null && OK_CHANNELS="$OK_CHANNELS $c"
+        done
+        OK_CHANNELS="${OK_CHANNELS# }"
+        [ -n "$OK_CHANNELS" ] || fail "$CAP_IFACE accepted none of the channels: $HOP_CHANNELS"
+        SKIPPED=$(for c in $HOP_CHANNELS; do case " $OK_CHANNELS " in *" $c "*) ;; *) printf '%s ' "$c" ;; esac; done)
+        say "hopping channels: $OK_CHANNELS (${DWELL}s each)${SKIPPED:+; card refused: $SKIPPED}"
         # one root loop, so sudo's timestamp cannot expire under it; the tag finds it at cleanup
-        sudo bash -c 'while :; do for c in 1 2 3 4 5 6 7 8 9 10 11 12 13; do iw dev "$1" set channel "$c" 2>/dev/null; sleep 0.2; done; done' \
-            "$HOP_TAG" "$CAP_IFACE" >/dev/null 2>&1 &
+        sudo bash -c 'mon=$1 dwell=$2; shift 2; while :; do for c in "$@"; do iw dev "$mon" set channel "$c" 2>/dev/null; sleep "$dwell"; done; done' \
+            "$HOP_TAG" "$CAP_IFACE" "$DWELL" $OK_CHANNELS >/dev/null 2>&1 &
         HOPPER=1
     fi
 fi
