@@ -9,7 +9,11 @@
  * builds the 1 Hz summary and sends it). The logger thread runs unless
  * --no-logger is given.
  *
- *   ./build/bench_pipeline [packets-per-worker] [flows-per-worker] [--workers N] [--no-logger]
+ *   ./build/bench_pipeline [packets-per-worker] [flows-per-worker] [--workers N] [--no-logger] [--json]
+ *
+ * --json: after the human lines, one line of JSON (schema sniffer-pipeline/1).
+ * Flow tables are sized 2x flows-per-worker when that exceeds the default
+ * (65536), so 1M flows per worker (1<<20) runs at 50% load.
  */
 #define _GNU_SOURCE
 #include <pthread.h>
@@ -104,20 +108,27 @@ int main(int argc, char** argv) {
     int n_flows = 4096; // power of two
     unsigned n_workers = 1;
     int use_logger = 1;
+    int json = 0;
     int pos = 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--no-logger") == 0) { use_logger = 0; continue; }
+        if (strcmp(argv[i], "--json") == 0) { json = 1; continue; }
         if (strcmp(argv[i], "--workers") == 0 && i + 1 < argc) { n_workers = (unsigned)atoi(argv[++i]); continue; }
         if (pos == 0) n_pkts = atol(argv[i]);
         else if (pos == 1) n_flows = atoi(argv[i]);
         pos++;
     }
-    if (n_flows <= 0 || (n_flows & (n_flows - 1))) { fprintf(stderr, "flows must be a power of two\n"); return 1; }
+    if (n_flows <= 0 || (n_flows & (n_flows - 1)) || n_flows > (1 << 20)) {
+        fprintf(stderr, "flows must be a power of two, at most %d\n", 1 << 20);
+        return 1;
+    }
+    if (n_pkts <= 0) { fprintf(stderr, "packets must be > 0\n"); return 1; }
     if (n_workers < 1 || n_workers > NETSTATS_MAX_WORKERS) { fprintf(stderr, "bad --workers\n"); return 1; }
 
     if (use_logger) init_logger(NULL);
     set_monitor_mode(0);
-    if (netstats_init(n_workers, NETSTATS_DEFAULT_FLOWS) != 0) { fprintf(stderr, "netstats_init failed\n"); return 1; }
+    uint32_t table = (uint32_t)n_flows * 2 > NETSTATS_DEFAULT_FLOWS ? (uint32_t)n_flows * 2 : NETSTATS_DEFAULT_FLOWS;
+    if (netstats_init(n_workers, table) != 0) { fprintf(stderr, "netstats_init failed\n"); return 1; }
 
     BenchWorker* bw = calloc(n_workers, sizeof(BenchWorker));
     pthread_t* th = calloc(n_workers, sizeof(pthread_t));
@@ -167,6 +178,15 @@ int main(int argc, char** argv) {
            total / ((double)wall / 1000.0), reports, dd ? (int)strcspn(dd, ",") : 0, dd ? dd : "");
     printf("  worst tick on a capture thread: %.1f us   (a whole-table pass at once: %.1f us)\n",
            max_tick / 1000.0, full_pass / 1000.0);
+
+    if (json) {
+        const double dds = dd ? strtod(dd + strlen("\"delta_drops\":"), NULL) : 0;
+        printf("{\"schema\":\"sniffer-pipeline/1\",\"workers\":%u,\"flows_per_worker\":%d,\"pkts\":%.0f,"
+               "\"elapsed_s\":%.6f,\"mpps_total\":%.4f,\"mpps_per_worker\":%.4f,\"ns_per_pkt\":%.2f,"
+               "\"delta_drops\":%.0f,\"worst_tick_us\":%.1f,\"full_pass_us\":%.1f}\n",
+               n_workers, n_flows, total, (double)wall / 1e9, total / ((double)wall / 1000.0),
+               1000.0 / per_pkt, per_pkt, dds, max_tick / 1000.0, full_pass / 1000.0);
+    }
 
     if (use_logger) cleanup_logger();
     netstats_free();

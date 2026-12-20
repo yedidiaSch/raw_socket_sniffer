@@ -54,3 +54,7 @@ venv/
 *.cap
 *.pcap
 *.pcapng
+
+# Benchmark scratch data / per-agent build dirs
+bench/data/
+build-*/

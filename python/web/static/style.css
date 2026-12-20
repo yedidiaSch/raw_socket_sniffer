@@ -174,3 +174,30 @@ ul.bars { list-style: none; margin: 0 0 10px; padding: 0; font-size: 12px; }
 ul.bars li { position: relative; padding: 2px 6px; margin: 2px 0; display: flex; justify-content: space-between; }
 ul.bars li .bar { position: absolute; inset: 0 auto 0 0; background: rgba(45,212,191,.15); border-radius: 3px; z-index: 0; }
 ul.bars li span { position: relative; z-index: 1; }
+
+/* ---------- nav + benchmarks page ---------- */
+.navlinks { display: flex; gap: 6px; }
+.navlinks a { color: var(--txt-dim); text-decoration: none; padding: 4px 10px; border-radius: 6px; border: 1px solid transparent; font-size: 13px; }
+.navlinks a:hover { color: var(--accent); }
+.navlinks a.active { color: var(--accent); border-color: var(--accent-dim); }
+.bench-main { padding: 14px 18px; display: flex; flex-direction: column; gap: 14px; max-width: 1400px; margin: 0 auto; }
+.bench-card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.bench-card h2 { margin: 0 0 8px; font-size: 13px; color: var(--txt-dim); text-transform: uppercase; letter-spacing: .5px; }
+.controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+.controls label { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--txt-dim); }
+.controls select { background: var(--bg); color: var(--txt); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font-family: var(--mono); font-size: 12px; min-width: 150px; max-width: 360px; }
+.meta { font-family: var(--mono); font-size: 12px; color: var(--txt-dim); line-height: 1.6; display: flex; flex-wrap: wrap; gap: 4px 22px; }
+.meta b { color: var(--txt); font-weight: 600; }
+.fixture-banner { background: #3b2f10; border: 1px solid var(--warn); color: var(--warn); border-radius: 8px; padding: 6px 12px; font-size: 12px; }
+.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(520px, 1fr)); gap: 14px; }
+.chart-card svg { width: 100%; height: auto; display: block; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 11px; font-family: var(--mono); margin-top: 4px; color: var(--txt-dim); }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.empty-state { text-align: center; padding: 50px 20px; color: var(--txt-dim); }
+.empty-state code { background: var(--panel-2); padding: 2px 6px; border-radius: 4px; }
+.nodata { color: var(--txt-dim); font-style: italic; padding: 30px 0; text-align: center; font-size: 12px; }
+.null { color: var(--txt-dim); }
+#bench-tip { position: fixed; pointer-events: none; z-index: 50; background: #0b0f14; border: 1px solid var(--accent-dim); color: var(--txt); font: 12px var(--mono); padding: 6px 9px; border-radius: 6px; white-space: pre; display: none; box-shadow: 0 4px 14px rgba(0,0,0,.5); }
+svg text { fill: var(--txt-dim); font-family: var(--mono); font-size: 11px; }
+svg .gl { stroke: var(--line); stroke-width: 1; }
+svg .axis { stroke: var(--txt-dim); stroke-width: 1; }

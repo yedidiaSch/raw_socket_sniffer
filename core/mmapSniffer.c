@@ -4,6 +4,7 @@
  */
 #define _GNU_SOURCE
 #include "mmapSniffer.h"
+#include "captureBackend.h"
 #include "packetParser.h"
 #include "logger.h"
 #include "netStats.h"
@@ -32,7 +33,6 @@ extern volatile sig_atomic_t keep_running;
 #define BLOCK_SIZE    (1u << 18)   // 256 KB per block; a GRO super-packet (64 KB) fits
 #define BLOCK_TIMEOUT 10           // ms: hand over a partly filled block on a slow link
 #define POLL_MS       50
-#define CONTROL_MS    50           // control thread: drain cadence
 
 typedef struct {
     int fd;
@@ -43,6 +43,7 @@ typedef struct {
     NsWorker* ns;                  // NULL in monitor mode
     pthread_t thread;
     int started;
+    CaptureCounters* cnt;
 } Worker;
 
 /**
@@ -106,22 +107,6 @@ static int setup_ring_v3(Worker* w, size_t ring_bytes) {
     return 0;
 }
 
-/**
- * PACKET_FANOUT_HASH: the kernel picks the socket from a symmetric flow hash,
- * so every packet of a connection (both directions) reaches the same worker
- * and that worker's flow table stays the only place the flow lives.
- * FLAG_DEFRAG: IP fragments are reassembled first, so they hash like the
- * rest of their flow.
- */
-static int join_fanout(int fd, int group) {
-    int arg = (group & 0xffff) | ((PACKET_FANOUT_HASH | PACKET_FANOUT_FLAG_DEFRAG) << 16);
-    if (setsockopt(fd, SOL_PACKET, PACKET_FANOUT, &arg, sizeof(arg)) < 0) {
-        perror("[ERROR] setsockopt PACKET_FANOUT");
-        return -1;
-    }
-    return 0;
-}
-
 static void* worker_main(void* arg) {
     Worker* w = arg;
     unsigned blk = 0;
@@ -142,14 +127,18 @@ static void* worker_main(void* arg) {
         }
 
         const uint32_t n = bd->hdr.bh1.num_pkts;
+        uint64_t blk_bytes = 0;
         struct tpacket3_hdr* ph =
             (struct tpacket3_hdr*)((uint8_t*)bd + bd->hdr.bh1.offset_to_first_pkt);
         for (uint32_t i = 0; i < n; i++) {
             // tp_snaplen = bytes in the block, tp_len = original size on the wire
             process_packet(w->ns, (const unsigned char*)ph + ph->tp_mac,
                            (int)ph->tp_snaplen, (int)ph->tp_len);
+            blk_bytes += ph->tp_len;
             ph = (struct tpacket3_hdr*)((uint8_t*)ph + ph->tp_next_offset);
         }
+
+        capture_counters_add(w->cnt, n, blk_bytes);
 
         // Release: our reads of the block finish before the kernel may reuse it.
         __atomic_store_n(&bd->hdr.bh1.block_status, TP_STATUS_KERNEL, __ATOMIC_RELEASE);
@@ -162,23 +151,25 @@ static void* worker_main(void* arg) {
 }
 
 // PACKET_STATISTICS resets on read: each call returns the interval's counts.
-static void read_kernel_stats(Worker* ws, unsigned n, uint32_t* pkts, uint32_t* drops) {
+typedef struct {
+    Worker* ws;
+    unsigned n;
+    int managed;
+    CaptureCounters* cnt;
+} Mmap;
+
+static void read_kernel_stats(void* ctx, uint32_t* pkts, uint32_t* drops) {
+    Mmap* m = ctx;
     *pkts = *drops = 0;
-    for (unsigned i = 0; i < n; i++) {
+    for (unsigned i = 0; i < m->n; i++) {
         struct tpacket_stats_v3 st;
         socklen_t len = sizeof(st);
         memset(&st, 0, sizeof(st));
-        if (getsockopt(ws[i].fd, SOL_PACKET, PACKET_STATISTICS, &st, &len) == 0) {
+        if (getsockopt(m->ws[i].fd, SOL_PACKET, PACKET_STATISTICS, &st, &len) == 0) {
             *pkts += st.tp_packets;   // includes the dropped ones
             *drops += st.tp_drops;
         }
     }
-}
-
-static uint64_t mono_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull;
 }
 
 static void teardown(Worker* ws, unsigned n, const char* iface) {
@@ -191,29 +182,60 @@ static void teardown(Worker* ws, unsigned n, const char* iface) {
     }
 }
 
-int capture_run(const char* iface, unsigned n_workers, int managed) {
+static int start_workers(void* ctx) {
+    Mmap* m = ctx;
+    for (unsigned i = 0; i < m->n; i++) {
+        Worker* w = &m->ws[i];
+        if (pthread_create(&w->thread, NULL, worker_main, w) != 0) {
+            perror("[ERROR] pthread_create");
+            keep_running = 0;
+            return -1;
+        }
+        w->started = 1;
+        char name[16];
+        snprintf(name, sizeof(name), "capture-%u", (unsigned)(uint8_t)i);   // i < 64
+        pthread_setname_np(w->thread, name);
+    }
+    log_message("[INFO] Capture running. Summaries go to the dashboard once per second.\n");
+    return 0;
+}
+
+static void join_workers(void* ctx) {
+    Mmap* m = ctx;
+    for (unsigned i = 0; i < m->n; i++)
+        if (m->ws[i].started) pthread_join(m->ws[i].thread, NULL);
+}
+
+static int mmap_v3_run(const CaptureConfig* cfg, CaptureResult* out) {
+    unsigned n_workers = cfg->n_workers;
+    const int managed = cfg->managed;
+    const char* iface = cfg->iface;
     if (!managed) n_workers = 1;   // the WiFi tracker is single-threaded
     if (n_workers == 0) n_workers = 1;
 
     Worker* ws = calloc(n_workers, sizeof(Worker));
-    if (!ws) return -1;
+    CaptureCounters* cnt = aligned_alloc(64, sizeof(CaptureCounters) * n_workers);
+    if (!ws || !cnt) { free(ws); free(cnt); return -1; }
+    memset(cnt, 0, sizeof(CaptureCounters) * n_workers);
     for (unsigned i = 0; i < n_workers; i++) ws[i].fd = -1;
 
     size_t ring_bytes = CAPTURE_RING_TOTAL_BYTES / n_workers;
     if (ring_bytes < (8u << 20)) ring_bytes = 8u << 20;
-    const int group = getpid() & 0xffff;
+    const int group = capture_fanout_group();
 
     // Setup order per socket: bind, ring, mmap, then join the fanout group, so
     // the kernel never steers packets to a socket that has no ring yet.
     for (unsigned i = 0; i < n_workers; i++) {
         Worker* w = &ws[i];
         w->id = i;
+        w->cnt = &cnt[i];
         w->ns = managed ? netstats_worker(i) : NULL;
         w->fd = create_raw_socket(iface);
         if (w->fd < 0 || setup_ring_v3(w, ring_bytes) != 0 ||
-            (n_workers > 1 && join_fanout(w->fd, group) != 0)) {
+            (n_workers > 1 && capture_join_fanout(w->fd, group) != 0)) {
             teardown(ws, n_workers, iface);
             free(ws);
+            free(cnt);
             return -1;
         }
     }
@@ -221,41 +243,18 @@ int capture_run(const char* iface, unsigned n_workers, int managed) {
                 n_workers, ws[0].req.tp_block_nr, BLOCK_SIZE >> 10, ring_bytes >> 20,
                 n_workers > 1 ? ", PACKET_FANOUT_HASH" : "");
 
-    for (unsigned i = 0; i < n_workers; i++) {
-        if (pthread_create(&ws[i].thread, NULL, worker_main, &ws[i]) != 0) {
-            perror("[ERROR] pthread_create");
-            keep_running = 0;
-            break;
-        }
-        ws[i].started = 1;
-        char name[16];
-        snprintf(name, sizeof(name), "capture-%u", (unsigned)(uint8_t)i);   // i < 64
-        pthread_setname_np(ws[i].thread, name);
-    }
-
-    // This thread is the control plane: drain flow deltas, once per second
-    // read the kernel counters and emit the summary.
-    log_message("[INFO] Capture running. Summaries go to the dashboard once per second.\n");
-    uint64_t next_report = mono_ms() + 1000;
-    while (keep_running) {
-        struct timespec ts = {0, CONTROL_MS * 1000000L};
-        nanosleep(&ts, NULL);   // EINTR on Ctrl+C is fine: the loop re-checks
-        if (managed) netstats_control_drain();
-        const uint64_t now = mono_ms();
-        if (now >= next_report) {
-            next_report = now + 1000;
-            uint32_t kp, kd;
-            read_kernel_stats(ws, n_workers, &kp, &kd);
-            if (managed) netstats_report(kp, kd);
-            if (kd) log_message("[WARN] Kernel dropped %u packets in the last second\n", kd);
-        }
-    }
-
-    for (unsigned i = 0; i < n_workers; i++)
-        if (ws[i].started) pthread_join(ws[i].thread, NULL);
-    if (managed) netstats_control_drain();
+    Mmap m = {ws, n_workers, managed, cnt};
+    CaptureConfig c = *cfg;
+    c.n_workers = n_workers;
+    CaptureHooks h = {.ctx = &m, .start = start_workers, .kernel_stats = read_kernel_stats,
+                      .join = join_workers, .counters = cnt, .n_counters = n_workers};
+    int rc = capture_control_run(&c, &h, out);
 
     teardown(ws, n_workers, iface);
     free(ws);
-    return 0;
+    free(cnt);
+    return rc;
 }
+
+const CaptureBackend capture_backend_mmap_v3 = {
+    "mmap_v3", "AF_PACKET TPACKET_V3 block ring + PACKET_FANOUT_HASH (zero-copy, default)", 1, mmap_v3_run};

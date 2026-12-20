@@ -61,6 +61,27 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
 ./build/bench_pipeline 20000000 4096 --workers 4   # packets and flows per worker
 ```
 
+### Comparing capture methods
+
+Every capture method is a pluggable backend behind one interface (`core/captureBackend.h`) and runs the same processing loop:
+
+| Backend | What it measures | Root |
+|---|---|---|
+| `mmap_v3` (default) | TPACKET_V3 block rings + PACKET_FANOUT | yes |
+| `recvfrom` | baseline: one syscall and one copy per packet | yes |
+| `recvmmsg` | baseline: batches of 64 packets per syscall | yes |
+| `pcap` | replays a capture file from memory (mmap): analysis capacity, no kernel | no |
+
+```bash
+./build/Sniffer --list-backends
+python3 bench/gen_pcap.py --packets 2000000 --flows 65536 --size imix --dist zipf --out bench/data/t.pcap
+./build/Sniffer --backend pcap --pcap bench/data/t.pcap --workers 4 --loops 10 --stats-json /tmp/run.json
+python3 bench/run_bench.py --mode offline-pipeline      # flows/worker 1K..1M x workers 1,2,4
+python3 bench/run_bench.py --mode offline-pcap --quick  # packet sizes x flow counts from synthetic pcaps
+sudo python3 bench/run_bench.py --mode live-veth --quick  # netns + veth + kernel pktgen, lossless max rate
+```
+Results land in `bench/results/*.json` (one schema, validated by `bench/schema.py`) and are charted on the dashboard's **Benchmarks** page (`/bench`): throughput by backend and workers, ns/packet against flow count (the memory wall), and worker scaling. Method and caveats: [docs/BENCHMARK.md](docs/BENCHMARK.md).
+
 ## Project structure
 
 ```text
@@ -68,7 +89,10 @@ Sniffer/
 ├── main.c                  # Entry point: signals, mode detection, lifecycle
 ├── socket/rawSocket.c      # AF_PACKET socket, bind, promiscuous membership
 ├── core/
-│   ├── mmapSniffer.c       # TPACKET_V3 rings, fanout workers, control loop
+│   ├── captureBackend.c    # Backend registry + shared control loop
+│   ├── mmapSniffer.c       # Backend mmap_v3: TPACKET_V3 rings, fanout workers
+│   ├── recvBackend.c       # Baselines: recvfrom / recvmmsg
+│   ├── pcapBackend.c       # Offline replay of pcap files (no root)
 │   ├── packetParser.c      # Dispatch: managed vs monitor
 │   ├── managedMode.c       # Ethernet → IP → L4
 │   └── monitorMode.c       # Radiotap + 802.11 + EAPOL
@@ -81,8 +105,8 @@ Sniffer/
 ├── python/
 │   ├── app.py …            # Terminal dashboard (rich)
 │   └── web/                # Web dashboard + simulator
-├── tests/                  # Sanitized offline tests (parsers, flow table)
-├── bench/bench_pipeline.c  # Hot-path benchmark
+├── tests/                  # C tests (ASan/UBSan/TSan) + Python tests (tests/python)
+├── bench/                  # Hot-path bench, pcap generator, runner, netns/pktgen scripts, results
 └── docs/                   # Bug/perf review log, design document (PDF)
 ```
 

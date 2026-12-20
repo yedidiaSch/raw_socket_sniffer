@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sniffer Benchmarks</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">📡</span>
+      <h1>Sniffer&nbsp;Benchmarks</h1>
+    </div>
+    <nav class="navlinks"><a href="/">Live</a><a href="/bench" class="active">Benchmarks</a></nav>
+  </header>
+
+  <main class="bench-main">
+    <div id="empty" class="bench-card empty-state hidden">
+      <h2>No benchmark results yet</h2>
+      <p>Run the harness (e.g. <code>bench/run_bench.py</code>) to write
+      <code>bench/results/*.json</code>, then reload. The directory can be changed with
+      <code>SNIFFER_BENCH_RESULTS</code>.</p>
+    </div>
+
+    <div id="content" class="hidden">
+      <div class="bench-card">
+        <div class="controls">
+          <label>Mode <select id="f-mode"></select></label>
+          <label>Result file (A) <select id="f-a"></select></label>
+          <label>Compare with (B) <select id="f-b"></select></label>
+          <label>Packet size <select id="f-size"></select></label>
+          <label><span id="f-flows-lbl">Flows (charts a, c)</span> <select id="f-flows"></select></label>
+        </div>
+      </div>
+      <div class="bench-card"><h2>Run info</h2><div id="info" class="meta"></div></div>
+      <div id="fixture" class="fixture-banner hidden">Fixture data: this file is labelled FIXTURE and contains made-up numbers, not measurements.</div>
+      <div class="charts">
+        <div class="bench-card chart-card"><h2>(a) Throughput by backend x workers</h2><div id="c-a"></div><div class="legend" id="l-a"></div></div>
+        <div class="bench-card chart-card"><h2>(b) ns/pkt vs flows (memory wall)</h2><div id="c-b"></div><div class="legend" id="l-b"></div></div>
+        <div class="bench-card chart-card"><h2>(c) Worker scaling</h2><div id="c-c"></div><div class="legend" id="l-c"></div></div>
+      </div>
+      <div class="bench-card">
+        <h2>All runs <span id="runcount"></span></h2>
+        <div class="table-wrap" style="max-height:480px"><table id="runs"><thead></thead><tbody></tbody></table></div>
+      </div>
+    </div>
+  </main>
+  <div id="bench-tip"></div>
+  <script src="/static/bench.js"></script>
+</body>
+</html>

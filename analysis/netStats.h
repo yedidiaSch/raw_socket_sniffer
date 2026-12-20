@@ -71,6 +71,9 @@ size_t netstats_build_report(char* buf, size_t n, double interval_s,
  *  kernel_pkts/kernel_drops: PACKET_STATISTICS summed over the workers. */
 void netstats_report(uint32_t kernel_pkts, uint32_t kernel_drops);
 
+/** Cumulative flow deltas lost (worker ring full + merge table full). Control thread. */
+uint64_t netstats_delta_drops(void);
+
 /** Test hook: freeze every worker's clock at now_s. */
 void netstats_set_time_for_test(uint32_t now_s);
 

@@ -133,7 +133,7 @@ int netstats_init(unsigned n_workers, uint32_t flow_capacity) {
     // Twice the workers' combined capacity keeps it at most half full, so
     // probe chains stay short and it never drops when every flow is active.
     uint64_t cap = (uint64_t)flow_capacity * n_workers * 2;
-    if (cap > (1u << 21)) cap = 1u << 21;
+    if (cap > (1u << 23)) cap = 1u << 23;   // 8M slots: ~0.6 GB, enough for 4M concurrent flows
     if (flowtable_init(&g_merge, (uint32_t)cap) != 0) goto fail;
     g_merge_dropped = 0;
     g_last_report_ns = clock_ns(CLOCK_MONOTONIC);
@@ -163,6 +163,12 @@ void netstats_free(void) {
 unsigned netstats_workers(void) { return g_n; }
 
 NsWorker* netstats_worker(unsigned i) { return (g_workers && i < g_n) ? &g_workers[i] : NULL; }
+
+uint64_t netstats_delta_drops(void) {
+    uint64_t d = g_merge_dropped;
+    for (unsigned i = 0; i < g_n; i++) d += PUB_GET(&g_workers[i], deltas_dropped);
+    return d;
+}
 
 void netstats_set_time_for_test(uint32_t now_s) {
     g_fake_clock = 1;

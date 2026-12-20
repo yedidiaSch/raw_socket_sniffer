@@ -1,5 +1,6 @@
 #include "rawSocket.h"
-#include "mmapSniffer.h" // <--- The new API
+#include "mmapSniffer.h"
+#include "captureBackend.h"
 #include "packetParser.h"
 #include "logger.h"
 #include "deviceTracker.h"
@@ -10,6 +11,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <errno.h>
 
 // Global flag. sig_atomic_t is the only type the C standard guarantees can be
 // written safely from within a signal handler.
@@ -21,10 +23,50 @@ void handle_signal(int signal) {
 }
 
 static void usage(const char* prog) {
-    printf("Usage: %s <interface> [--workers N] [--dashboard ENDPOINT]\n"
-           "  N:        capture threads in managed mode (default: min(4, CPUs); monitor mode uses 1)\n"
-           "  ENDPOINT: unix:@NAME (default %s), unix:/PATH, or udp:HOST:PORT\n",
-           prog, DASHBOARD_DEFAULT_ENDPOINT);
+    printf("Usage:\n"
+           "  %s <interface> [--backend mmap_v3|recvfrom|recvmmsg] [--workers N] [--duration S]\n"
+           "                 [--stats-json PATH] [--dashboard ENDPOINT]\n"
+           "  %s --backend pcap --pcap FILE [--loops N] [--workers N] [--stats-json PATH] [--dashboard ENDPOINT]\n"
+           "  %s --list-backends\n"
+           "  --backend:    capture method (default mmap_v3); live backends need root\n"
+           "  --pcap FILE:  libpcap file to replay from memory (pcap backend; no root, no interface)\n"
+           "  --loops N:    replay the file N times (default 1)\n"
+           "  --workers N:  capture threads in managed mode (default: min(4, CPUs); monitor mode uses 1)\n"
+           "  --duration S: stop after S seconds (default: Ctrl+C for live, end of replay for pcap)\n"
+           "  --stats-json PATH: write the run record (pps, gbps, drops, cpu) as JSON at exit\n"
+           "  --flows-per-worker N: flow table size per worker (power of two, default %d)\n"
+           "  ENDPOINT:     unix:@NAME (default %s), unix:/PATH, or udp:HOST:PORT\n",
+           prog, prog, prog, NETSTATS_DEFAULT_FLOWS, DASHBOARD_DEFAULT_ENDPOINT);
+}
+
+static int write_run_record(const char* path, const char* backend, unsigned workers,
+                            const CaptureResult* r) {
+    const double pps = r->elapsed_s > 0 ? (double)r->pkts / r->elapsed_s : 0;
+    const double gbps = r->elapsed_s > 0 ? (double)r->bytes * 8.0 / r->elapsed_s / 1e9 : 0;
+    const double nspp = r->pkts ? (r->cpu_user_s + r->cpu_sys_s) / (double)r->pkts * 1e9 : 0;
+    char tmp[4096];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE* f = fopen(tmp, "w");
+    if (!f) { perror("[ERROR] --stats-json"); return -1; }
+    fprintf(f,
+            "{\"schema\":\"sniffer-run/1\",\"backend\":\"%s\",\"workers\":%u,\"elapsed_s\":%.6f,"
+            "\"pkts\":%llu,\"bytes\":%llu,\"kernel_pkts\":%llu,\"kernel_drops\":%llu,"
+            "\"delta_drops\":%llu,\"pps\":%.1f,\"gbps\":%.6f,\"cpu_user_s\":%.6f,"
+            "\"cpu_sys_s\":%.6f,\"ns_per_pkt_cpu\":%.1f}\n",
+            backend, workers, r->elapsed_s, (unsigned long long)r->pkts, (unsigned long long)r->bytes,
+            (unsigned long long)r->kernel_pkts, (unsigned long long)r->kernel_drops,
+            (unsigned long long)r->delta_drops, pps, gbps, r->cpu_user_s, r->cpu_sys_s, nspp);
+    if (fclose(f) != 0 || rename(tmp, path) != 0) { perror("[ERROR] --stats-json"); return -1; }
+    return 0;
+}
+
+static int parse_ulong(const char* s, unsigned long min, unsigned long max, unsigned long* out) {
+    char* end = NULL;
+    errno = 0;
+    unsigned long v = strtoul(s, &end, 10);
+    if (errno || end == s || *end != '\0' || v < min || v > max) return -1;
+    *out = v;
+    return 0;
 }
 
 int main(int argc, char** argv) {
@@ -33,15 +75,46 @@ int main(int argc, char** argv) {
 
     const char* interface = NULL;
     const char* endpoint = NULL;   // NULL -> DASHBOARD_DEFAULT_ENDPOINT
-    long workers = 0;              // 0 -> automatic
+    const char* backend_name = "mmap_v3";
+    const char* pcap_path = NULL;
+    const char* stats_json = NULL;
+    unsigned long workers = 0;     // 0 -> automatic
+    unsigned long loops = 1;
+    unsigned long flows = NETSTATS_DEFAULT_FLOWS;
+    double duration = 0;
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--dashboard") == 0 && i + 1 < argc) {
+        const int has_val = i + 1 < argc;
+        if (strcmp(argv[i], "--list-backends") == 0) {
+            capture_backend_list(stdout);
+            return 0;
+        } else if (strcmp(argv[i], "--dashboard") == 0 && has_val) {
             endpoint = argv[++i];
-        } else if (strcmp(argv[i], "--workers") == 0 && i + 1 < argc) {
-            char* end = NULL;
-            workers = strtol(argv[++i], &end, 10);
-            if (*end != '\0' || workers < 1 || workers > NETSTATS_MAX_WORKERS) {
+        } else if (strcmp(argv[i], "--backend") == 0 && has_val) {
+            backend_name = argv[++i];
+        } else if (strcmp(argv[i], "--pcap") == 0 && has_val) {
+            pcap_path = argv[++i];
+        } else if (strcmp(argv[i], "--stats-json") == 0 && has_val) {
+            stats_json = argv[++i];
+        } else if (strcmp(argv[i], "--workers") == 0 && has_val) {
+            if (parse_ulong(argv[++i], 1, NETSTATS_MAX_WORKERS, &workers) != 0) {
                 fprintf(stderr, "[ERROR] --workers must be 1..%d\n", NETSTATS_MAX_WORKERS);
+                return 1;
+            }
+        } else if (strcmp(argv[i], "--loops") == 0 && has_val) {
+            if (parse_ulong(argv[++i], 1, 1000000, &loops) != 0) {
+                fprintf(stderr, "[ERROR] --loops must be 1..1000000\n");
+                return 1;
+            }
+        } else if (strcmp(argv[i], "--flows-per-worker") == 0 && has_val) {
+            if (parse_ulong(argv[++i], 1024, 1ul << 24, &flows) != 0) {
+                fprintf(stderr, "[ERROR] --flows-per-worker must be 1024..%lu\n", 1ul << 24);
+                return 1;
+            }
+        } else if (strcmp(argv[i], "--duration") == 0 && has_val) {
+            char* end = NULL;
+            duration = strtod(argv[++i], &end);
+            if (*end != '\0' || !(duration > 0) || duration > 1e7) {
+                fprintf(stderr, "[ERROR] --duration must be a positive number of seconds\n");
                 return 1;
             }
         } else if (argv[i][0] != '-' && !interface) {
@@ -51,8 +124,19 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
-    if (!interface) {
+    const CaptureBackend* backend = capture_backend_find(backend_name);
+    if (!backend) {
+        fprintf(stderr, "[ERROR] unknown backend '%s'. Available:\n", backend_name);
+        capture_backend_list(stderr);
+        return 1;
+    }
+    const int is_pcap = strcmp(backend->name, "pcap") == 0;
+    if (is_pcap ? !pcap_path : !interface) {
         usage(argv[0]);
+        return 1;
+    }
+    if (!is_pcap && pcap_path) {
+        fprintf(stderr, "[ERROR] --pcap only applies to --backend pcap\n");
         return 1;
     }
 
@@ -70,8 +154,9 @@ int main(int argc, char** argv) {
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
-    // Detect monitor mode using Kernel IOCTL (Robust)
-    int is_monitor = is_interface_monitor_mode(interface);
+    // Detect monitor mode using Kernel IOCTL (Robust). Only the ring engine
+    // supports it; the pcap backend replays Ethernet files.
+    int is_monitor = (!is_pcap && interface) ? is_interface_monitor_mode(interface) : 0;
     set_monitor_mode(is_monitor);
 
     // Stateful WiFi device inventory + security analysis (monitor mode).
@@ -82,25 +167,38 @@ int main(int argc, char** argv) {
         workers = 1;
     } else if (workers == 0) {
         long cpus = sysconf(_SC_NPROCESSORS_ONLN);
-        workers = cpus < 1 ? 1 : (cpus > 4 ? 4 : cpus);
+        workers = cpus < 1 ? 1 : (cpus > 4 ? 4 : (unsigned long)cpus);
     }
-    if (!is_monitor && netstats_init((unsigned)workers, NETSTATS_DEFAULT_FLOWS) != 0) {
+    if (!is_monitor && netstats_init((unsigned)workers, (uint32_t)flows) != 0) {
         fprintf(stderr, "[ERROR] Could not allocate the flow tables\n");
         return 1;
     }
 
-    log_message("[INFO] Initializing Sniffer on %s (%s mode)...\n",
-                interface, is_monitor ? "Monitor" : "Managed");
+    if (is_pcap)
+        log_message("[INFO] Initializing Sniffer: backend pcap, file %s...\n", pcap_path);
+    else
+        log_message("[INFO] Initializing Sniffer on %s (%s mode, backend %s)...\n",
+                    interface, is_monitor ? "Monitor" : "Managed", backend->name);
     log_message("[INFO] Dashboard endpoint: %s\n", dashboard_endpoint());
 
     // Blocking: worker threads capture, this thread runs the control plane.
-    int rc = capture_run(interface, (unsigned)workers, !is_monitor);
+    CaptureConfig cfg = {
+        .iface = interface, .pcap_path = pcap_path, .n_workers = (unsigned)workers,
+        .managed = !is_monitor, .pcap_loops = (unsigned)loops, .duration_s = duration,
+    };
+    CaptureResult res;
+    memset(&res, 0, sizeof(res));
+    int rc = backend->run(&cfg, &res);
 
     // Final security report (capture threads have exited, so no concurrency).
     // Logger is still running here so the summary line is delivered.
     if (rc == 0 && is_monitor) {
         tracker_final_report();
     }
+
+    // The run record is written on a clean stop, which includes Ctrl+C.
+    if (rc == 0 && stats_json && write_run_record(stats_json, backend->name, (unsigned)workers, &res) != 0)
+        rc = -1;
 
     netstats_free();
     cleanup_logger();
