@@ -58,6 +58,18 @@ typedef struct {
 /** @brief Fill @p out with the current counts (same rules as the report). */
 void tracker_get_summary(TrackerSummary* out);
 
+/** One access point as the tracker sees it (for tests). */
+typedef struct {
+    int channel;
+    int privacy;           // 1 encrypted, 0 open, -1 unknown (never heard a beacon or probe response)
+    unsigned beacons;
+    int dup_ssid;          // shares its SSID with another BSSID
+    int evil_twin;         // ...and that BSSID looks like a different device vendor
+} TrackerApInfo;
+
+/** @brief Look up one AP. @return 1 if found (and @p out filled), 0 otherwise. */
+int tracker_ap_info(const uint8_t bssid[6], TrackerApInfo* out);
+
 /** @brief Reset all tables and counters. Call once at startup. */
 void tracker_init(void);
 
@@ -87,9 +99,10 @@ void tracker_observe_probe_req(const uint8_t mac[6], const char* ssid,
  * @param ssid     SSID carried in the response.
  * @param channel  Channel number.
  * @param signal   Signal strength in dBm.
+ * @param privacy  Privacy bit of the response; used only until a beacon is seen.
  */
 void tracker_observe_probe_resp(const uint8_t bssid[6], const char* ssid,
-                                int channel, int8_t signal);
+                                int channel, int8_t signal, int privacy);
 
 /**
  * @brief Record a deauthentication / disassociation frame.

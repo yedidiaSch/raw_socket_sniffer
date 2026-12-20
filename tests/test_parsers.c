@@ -14,6 +14,8 @@
 #include "managedMode.h"
 #include "packetParser.h"
 #include "addr.h"
+#include "monitorMode.h"
+#include "deviceTracker.h"
 
 #include <signal.h>
 // Normally defined in main.c; the capture loop (not used here) references it.
@@ -100,7 +102,89 @@ static void test_process_packet_wire_len(void) {
     CHECK(1);
 }
 
+// ------------------------------------------------------------------ monitor mode (802.11 + radiotap)
+// radiotap (13 B: CHANNEL + DBM_ANTSIGNAL) + management header (24 B) + body
+static int build_mgmt(unsigned char* p, int subtype, const uint8_t bssid[6], int rt_channel,
+                      const char* ssid, int privacy, int ds_channel, int ht_channel) {
+    int n = 0;
+    const int freq = rt_channel <= 14 ? 2407 + 5 * rt_channel : 5000 + 5 * rt_channel;
+    p[n++] = 0; p[n++] = 0; p[n++] = 13; p[n++] = 0;          // version, pad, length
+    p[n++] = 0x28; p[n++] = 0; p[n++] = 0; p[n++] = 0;        // present: bit 3 + bit 5
+    p[n++] = freq & 0xff; p[n++] = freq >> 8; p[n++] = 0xa0; p[n++] = 0x00;
+    p[n++] = (unsigned char)-50;                              // dBm
+    p[n++] = (unsigned char)(subtype << 4); p[n++] = 0;       // FC: management
+    p[n++] = 0; p[n++] = 0;                                   // duration
+    memset(p + n, 0xff, 6); n += 6;                           // addr1 broadcast
+    memcpy(p + n, bssid, 6); n += 6;                          // addr2 = transmitter
+    memcpy(p + n, bssid, 6); n += 6;                          // addr3 = BSSID
+    p[n++] = 0; p[n++] = 0;                                   // seq
+    memset(p + n, 0, 8); n += 8;                              // timestamp
+    p[n++] = 100; p[n++] = 0;                                 // interval
+    p[n++] = (unsigned char)(0x01 | (privacy ? 0x10 : 0)); p[n++] = 0;   // capability
+    const int sl = (int)strlen(ssid);
+    p[n++] = 0; p[n++] = (unsigned char)sl; memcpy(p + n, ssid, (size_t)sl); n += sl;
+    if (ds_channel) { p[n++] = 3; p[n++] = 1; p[n++] = (unsigned char)ds_channel; }
+    if (ht_channel) { p[n++] = 61; p[n++] = 22; memset(p + n, 0, 22); p[n] = (unsigned char)ht_channel; n += 22; }
+    return n;
+}
+
+static void feed(int subtype, const uint8_t bssid[6], int rt_ch, const char* ssid, int privacy, int ds, int ht) {
+    unsigned char f[256];
+    PacketMetadata m; memset(&m, 0, sizeof(m));
+    parse_monitor_packet(f, build_mgmt(f, subtype, bssid, rt_ch, ssid, privacy, ds, ht), &m);
+}
+
+static void test_monitor_channel_from_beacon(void) {
+    tracker_init();
+    TrackerApInfo ap;
+    const uint8_t a[6] = {0x00, 0x1A, 0x2B, 0x00, 0x00, 0x01};
+    feed(8, a, 10, "lab-a", 1, 11, 0);              // heard on 10 (overlap), AP says 11
+    CHECK(tracker_ap_info(a, &ap) && ap.channel == 11);
+    const uint8_t b[6] = {0x00, 0x1A, 0x2B, 0x00, 0x00, 0x02};
+    feed(8, b, 40, "lab-b", 1, 0, 44);              // 5 GHz: no DS tag, HT primary 44
+    CHECK(tracker_ap_info(b, &ap) && ap.channel == 44);
+    const uint8_t c[6] = {0x00, 0x1A, 0x2B, 0x00, 0x00, 0x03};
+    feed(8, c, 6, "lab-c", 1, 0, 0);                // no tags: radiotap channel
+    CHECK(tracker_ap_info(c, &ap) && ap.channel == 6);
+}
+
+static void test_monitor_security_from_probe_resp(void) {
+    tracker_init();
+    TrackerApInfo ap;
+    TrackerSummary s;
+    const uint8_t p[6] = {0x00, 0x1A, 0x2B, 0x00, 0x00, 0x10};
+    feed(5, p, 6, "printer-lab", 1, 6, 0);          // only a probe response, encrypted
+    CHECK(tracker_ap_info(p, &ap) && ap.privacy == 1 && ap.beacons == 0);
+    const uint8_t k[6] = {0x00, 0x1A, 0x2B, 0x00, 0x00, 0x11};
+    feed(5, k, 6, "anything", 0, 6, 0);             // open probe response: known open, no OPEN finding
+    CHECK(tracker_ap_info(k, &ap) && ap.privacy == 0);
+    tracker_get_summary(&s);
+    CHECK(s.open_networks == 0);
+    feed(8, k, 6, "anything", 1, 6, 0);             // a beacon is authoritative
+    CHECK(tracker_ap_info(k, &ap) && ap.privacy == 1);
+}
+
+static void test_monitor_virtual_bssid_not_evil_twin(void) {
+    tracker_init();
+    TrackerApInfo ap;
+    const uint8_t real[6] = {0x00, 0x1A, 0x2B, 0x10, 0x20, 0x30};
+    const uint8_t virt[6] = {0x8A, 0x1A, 0x2B, 0x55, 0x66, 0x77};   // locally administered, same 1A:2B
+    feed(8, real, 11, "home-mesh", 1, 11, 0);
+    feed(8, virt, 11, "home-mesh", 1, 11, 0);
+    CHECK(tracker_ap_info(virt, &ap) && ap.dup_ssid && !ap.evil_twin);
+    const uint8_t rogue[6] = {0x00, 0x5C, 0x6D, 0x01, 0x02, 0x03};  // another vendor
+    feed(8, rogue, 11, "home-mesh", 1, 11, 0);
+    CHECK(tracker_ap_info(rogue, &ap) && ap.evil_twin);
+    const uint8_t rogue_la[6] = {0x02, 0x99, 0x88, 0x01, 0x02, 0x03}; // locally administered, other bytes
+    feed(8, rogue_la, 11, "cafe", 1, 11, 0);
+    feed(8, real, 11, "cafe", 1, 11, 0);
+    CHECK(tracker_ap_info(rogue_la, &ap) && ap.evil_twin);
+}
+
 int main(void) {
+    test_monitor_channel_from_beacon();
+    test_monitor_security_from_probe_resp();
+    test_monitor_virtual_bssid_not_evil_twin();
     test_ipv4_tcp();
     test_forged_ihl_rejected();
     test_truncated_never_reads_past_caplen();

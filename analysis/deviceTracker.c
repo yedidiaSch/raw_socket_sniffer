@@ -28,7 +28,7 @@ typedef struct {
     int8_t   signal_best;          // strongest (closest to 0) dBm seen
     int8_t   signal_last;
     uint32_t beacons;
-    int      privacy;              // 1 = encrypted, 0 = open
+    int      privacy;              // 1 = encrypted, 0 = open, -1 = not known yet
     DeviceType type;
     uint16_t flags;
     time_t   first_seen, last_seen;
@@ -75,6 +75,14 @@ static int mac_eq(const uint8_t a[6], const uint8_t b[6]) {
 // Locally-administered bit (bit 1 of the first octet) => randomized/virtual.
 static int is_randomized(const uint8_t mac[6]) {
     return (mac[0] & 0x02) != 0;
+}
+
+/* Routers and mesh systems give their extra networks (guest, 5 GHz, backhaul)
+ * locally-administered BSSIDs derived from the real one: the first octet
+ * changes, the next two stay (44:15:24:.. and 8A:15:24:..). Such a pair is one
+ * vendor's equipment, not a rogue AP from another vendor. */
+static int virtual_sibling(const uint8_t a[6], const uint8_t b[6]) {
+    return ((a[0] | b[0]) & 0x02) && a[1] == b[1] && a[2] == b[2];
 }
 
 static int same_oui(const uint8_t a[6], const uint8_t b[6]) {
@@ -169,6 +177,7 @@ static ApEntry* ap_find_or_add(const uint8_t bssid[6]) {
     ApEntry* e = &aps[ap_count++];
     memset(e, 0, sizeof(*e));
     memcpy(e->bssid, bssid, 6);
+    e->privacy = -1;
     e->signal_best = -128;
     e->first_seen = time(NULL);
     e->used = 1;
@@ -248,9 +257,12 @@ void tracker_observe_probe_req(const uint8_t mac[6], const char* ssid,
 }
 
 void tracker_observe_probe_resp(const uint8_t bssid[6], const char* ssid,
-                                int channel, int8_t signal) {
+                                int channel, int8_t signal, int privacy) {
     ApEntry* e = ap_find_or_add(bssid);
     if (!e) return;
+    // Beacons are authoritative; a probe response only fills the gap until one
+    // arrives (it does not raise the OPEN finding: karma APs answer open).
+    if (e->privacy < 0) e->privacy = privacy ? 1 : 0;
 
     if (e->ssid[0] == '\0' && ssid && ssid[0]) {
         strncpy(e->ssid, ssid, TRACKER_SSID_LEN - 1);
@@ -306,7 +318,7 @@ static void recompute_evil_twins(void) {
             aps[j].flags |= FLAG_EVIL_TWIN;
             // Different vendor OUI is the stronger rogue-AP signal (legit
             // mesh/extenders almost always share an OUI).
-            if (!same_oui(aps[i].bssid, aps[j].bssid)) {
+            if (!same_oui(aps[i].bssid, aps[j].bssid) && !virtual_sibling(aps[i].bssid, aps[j].bssid)) {
                 aps[i].flags |= FLAG_EVIL_TWIN_OUI;
                 aps[j].flags |= FLAG_EVIL_TWIN_OUI;
             }
@@ -378,7 +390,7 @@ static void write_report_file(const Findings* f) {
                 aps[i].ssid[0] ? aps[i].ssid : "<hidden>",
                 v,
                 aps[i].channel,
-                aps[i].privacy ? "WPA/enc" : "OPEN",
+                aps[i].privacy < 0 ? "?" : aps[i].privacy ? "WPA/enc" : "OPEN",
                 aps[i].signal_best,
                 aps[i].beacons,
                 fl);
@@ -527,7 +539,7 @@ static void send_dashboard_summary(const Findings* f) {
             "\"channel\":%d,\"security\":\"%s\",\"rssi\":%d,\"beacons\":%u,"
             "\"flags\":[%s]}",
             first ? "" : ",", bs, ssid_e, v, aps[i].channel,
-            aps[i].privacy ? "ENC" : "OPEN", aps[i].signal_best,
+            aps[i].privacy < 0 ? "?" : aps[i].privacy ? "ENC" : "OPEN", aps[i].signal_best,
             aps[i].beacons, fl);
         first = 0;
     }
@@ -635,6 +647,20 @@ void tracker_get_summary(TrackerSummary* out) {
     out->deauth_sources = f.deauth_sources;
     out->deauths = total_deauths;
     out->deauth_flood = deauth_flood_active || deauth_window >= DEAUTH_FLOOD_THRESH;
+}
+
+int tracker_ap_info(const uint8_t bssid[6], TrackerApInfo* out) {
+    recompute_evil_twins();
+    for (int i = 0; i < ap_count; i++) {
+        if (!aps[i].used || !mac_eq(aps[i].bssid, bssid)) continue;
+        out->channel = aps[i].channel;
+        out->privacy = aps[i].privacy;
+        out->beacons = aps[i].beacons;
+        out->dup_ssid = (aps[i].flags & FLAG_EVIL_TWIN) != 0;
+        out->evil_twin = (aps[i].flags & FLAG_EVIL_TWIN_OUI) != 0;
+        return 1;
+    }
+    return 0;
 }
 
 void tracker_final_report(void) {

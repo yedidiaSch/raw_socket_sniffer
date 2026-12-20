@@ -6,7 +6,9 @@ or, with --link radiotap, linktype 127 (802.11 + radiotap: what a monitor-mode c
   gen_pcap.py --link radiotap --packets 200000 --truth bench/data/wifi.truth.json --out bench/data/wifi.pcap
 
 --link radiotap writes a WiFi scenario with a known answer (--truth): access points (some open,
-some hidden, one evil-twin pair on different vendors, one karma AP answering many SSIDs), client
+some hidden, one evil-twin pair on different vendors, one karma AP answering many SSIDs, a mesh pair
+with a locally-administered sibling BSSID that must NOT count as an evil twin, one AP heard only through
+a probe response; beacons are often heard from the neighbouring 2.4 GHz channel), client
 stations (half with randomized MACs, some leaking saved networks in probe requests), a deauth
 flood from one AP, and encrypted data frames. All MACs are made up. No EAPOL frames (the sniffer
 would save them to captured_handshake.cap).
@@ -140,7 +142,7 @@ BCAST = b"\xff" * 6
 
 def generate_wifi(path, packets, seed=1, n_aps=24, n_clients=40, deauths=40):
     """Writes the scenario; returns the ground truth in the run record's "wifi" keys."""
-    if n_aps < 8: raise SystemExit("--aps must be >= 8 (the scenario needs open, hidden, twin and karma APs)")
+    if n_aps < 12: raise SystemExit("--aps must be >= 12 (the scenario needs open, hidden, twin, karma, mesh APs)")
     rng = random.Random(seed)
     chans = [1, 6, 11, 36, 44, 149]
     OUI_A, OUI_B, OUI_C = (0x00, 0x1A, 0x2B), (0x00, 0x5C, 0x6D), (0x00, 0x3C, 0x4D)  # made up, global
@@ -152,7 +154,11 @@ def generate_wifi(path, packets, seed=1, n_aps=24, n_clients=40, deauths=40):
     aps[5][1] = "cafe-guest"; aps[6][1] = "cafe-guest"             # evil twin...
     aps[6][0] = _mac(OUI_B, 0x200)                                 # ...on another vendor
     aps[7][1] = "karma-ap"                                         # answers probes for anything
-    deauth_src = aps[8 if n_aps > 8 else 2][0]
+    deauth_src = aps[8][0]
+    aps[9][1] = aps[10][1] = "home-mesh"                           # one vendor's extra network: NOT an evil twin
+    aps[10][0] = bytes([0x8A]) + aps[9][0][1:3] + b"\x77\x66\x55"  # locally administered sibling BSSID
+    probe_only = aps[11]; probe_only[1] = "printer-direct"         # never beacons; seen via probe response only
+    beaconing = [a for a in aps if a is not probe_only]
 
     clients = []   # (mac, leaks)
     for i in range(n_clients):
@@ -165,8 +171,12 @@ def generate_wifi(path, packets, seed=1, n_aps=24, n_clients=40, deauths=40):
     def emit(ch, dbm, frame): frames.append(_radiotap(ch, dbm) + frame)
     seq = itertools.count()
     # every AP beacons, every client probes (broadcast; leakers also by name), karma AP answers 5 SSIDs
-    for b, ssid, ch, prv in aps:
-        emit(ch, -40 - rng.randrange(50), _mgmt(8, BCAST, b, b, next(seq), _beacon_body(ssid, ch, prv)))
+    def heard_on(ch):   # 2.4 GHz channels overlap: the radio often hears an AP from the next channel
+        return min(13, max(1, ch + rng.choice((-1, 0, 1)))) if ch <= 13 else ch
+    for b, ssid, ch, prv in beaconing:
+        emit(heard_on(ch), -40 - rng.randrange(50), _mgmt(8, BCAST, b, b, next(seq), _beacon_body(ssid, ch, prv)))
+    pb, pssid, pch, _ = probe_only
+    emit(pch, -60, _mgmt(5, clients[0][0], pb, pb, next(seq), _beacon_body(pssid, pch, 1)))
     for mac, leaks in clients:
         emit(6, -50 - rng.randrange(40), _mgmt(4, BCAST, mac, BCAST, next(seq), _ies("", 6)))
         if leaks:
@@ -180,8 +190,8 @@ def generate_wifi(path, packets, seed=1, n_aps=24, n_clients=40, deauths=40):
     while len(frames) < packets:
         r = rng.random()
         if r < 0.25:
-            b, ssid, ch, prv = rng.choice(aps)
-            emit(ch, -40 - rng.randrange(50), _mgmt(8, BCAST, b, b, next(seq), _beacon_body(ssid, ch, prv)))
+            b, ssid, ch, prv = rng.choice(beaconing)
+            emit(heard_on(ch), -40 - rng.randrange(50), _mgmt(8, BCAST, b, b, next(seq), _beacon_body(ssid, ch, prv)))
         elif r < 0.33:
             mac, _ = rng.choice(clients)
             emit(6, -50 - rng.randrange(40), _mgmt(4, BCAST, mac, BCAST, next(seq), _ies("", 6)))
