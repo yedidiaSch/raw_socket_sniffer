@@ -1,0 +1,266 @@
+{
+ "schema": "sniffer-bench-results/1",
+ "created": "2026-12-20T22:43:34",
+ "label": "pcap replay quick, median of 3, quiet machine",
+ "mode": "offline-pcap",
+ "git_sha": "38f842e",
+ "git_dirty": false,
+ "host": {
+  "cpu": "13th Gen Intel(R) Core(TM) i5-13420H",
+  "threads": 12,
+  "kernel": "7.0.0-44-generic",
+  "l3": "12 MiB",
+  "arch": "x86_64",
+  "governor": "powersave"
+ },
+ "runs": [
+  {
+   "backend": "pcap",
+   "workers": 1,
+   "pkt_size": "64",
+   "flows": 1024,
+   "metrics": {
+    "pps": 19725731.1,
+    "mpps_per_core": 19.7257311,
+    "ns_per_pkt": 51.7,
+    "gbps": 10.099574,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": 0,
+    "delta_drops": 0,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "dist": "uniform",
+    "pcap_packets": 500000,
+    "flows_touched": 1024,
+    "loops": 2,
+    "elapsed_s": 0.050695,
+    "ns_per_pkt_basis": "cpu_time/pkts",
+    "repeat": 3,
+    "pps_min_max": [
+     19627096.2,
+     22916164.9
+    ]
+   }
+  },
+  {
+   "backend": "pcap",
+   "workers": 4,
+   "pkt_size": "64",
+   "flows": 1024,
+   "metrics": {
+    "pps": 96930746.1,
+    "mpps_per_core": 24.232686525,
+    "ns_per_pkt": 38.8,
+    "gbps": 49.628542,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": 0,
+    "delta_drops": 0,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "dist": "uniform",
+    "pcap_packets": 500000,
+    "flows_touched": 1024,
+    "loops": 2,
+    "elapsed_s": 0.021813,
+    "ns_per_pkt_basis": "cpu_time/pkts",
+    "repeat": 3,
+    "pps_min_max": [
+     45843355.5,
+     99877669.8
+    ]
+   }
+  },
+  {
+   "backend": "pcap",
+   "workers": 1,
+   "pkt_size": "64",
+   "flows": 1048576,
+   "metrics": {
+    "pps": 4815769.3,
+    "mpps_per_core": 4.8157692999999995,
+    "ns_per_pkt": 236.5,
+    "gbps": 2.465674,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": 0,
+    "delta_drops": 0,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "dist": "uniform",
+    "pcap_packets": 1048576,
+    "flows_touched": 1048576,
+    "loops": 2,
+    "elapsed_s": 0.434027,
+    "ns_per_pkt_basis": "cpu_time/pkts",
+    "repeat": 3,
+    "pps_min_max": [
+     4769959.2,
+     4831843.5
+    ]
+   }
+  },
+  {
+   "backend": "pcap",
+   "workers": 4,
+   "pkt_size": "64",
+   "flows": 1048576,
+   "metrics": {
+    "pps": 15289671.6,
+    "mpps_per_core": 3.8224179,
+    "ns_per_pkt": 256.7,
+    "gbps": 7.828312,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": 0,
+    "delta_drops": 0,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "dist": "uniform",
+    "pcap_packets": 1048576,
+    "flows_touched": 1048576,
+    "loops": 2,
+    "elapsed_s": 0.138395,
+    "ns_per_pkt_basis": "cpu_time/pkts",
+    "repeat": 3,
+    "pps_min_max": [
+     15153373.9,
+     16262712.8
+    ]
+   }
+  },
+  {
+   "backend": "pcap",
+   "workers": 1,
+   "pkt_size": "imix",
+   "flows": 1024,
+   "metrics": {
+    "pps": 22590910.4,
+    "mpps_per_core": 22.5909104,
+    "ns_per_pkt": 45.2,
+    "gbps": 65.281498,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": 0,
+    "delta_drops": 0,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "dist": "uniform",
+    "pcap_packets": 500000,
+    "flows_touched": 1024,
+    "loops": 2,
+    "elapsed_s": 0.041856,
+    "ns_per_pkt_basis": "cpu_time/pkts",
+    "repeat": 3,
+    "pps_min_max": [
+     22526518.4,
+     23891716.4
+    ]
+   }
+  },
+  {
+   "backend": "pcap",
+   "workers": 4,
+   "pkt_size": "imix",
+   "flows": 1024,
+   "metrics": {
+    "pps": 86758659.2,
+    "mpps_per_core": 21.6896648,
+    "ns_per_pkt": 44.1,
+    "gbps": 250.708588,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": 0,
+    "delta_drops": 0,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "dist": "uniform",
+    "pcap_packets": 500000,
+    "flows_touched": 1024,
+    "loops": 2,
+    "elapsed_s": 0.011183,
+    "ns_per_pkt_basis": "cpu_time/pkts",
+    "repeat": 3,
+    "pps_min_max": [
+     54734022.2,
+     89424889.8
+    ]
+   }
+  },
+  {
+   "backend": "pcap",
+   "workers": 1,
+   "pkt_size": "imix",
+   "flows": 1048576,
+   "metrics": {
+    "pps": 4531854.0,
+    "mpps_per_core": 4.531854,
+    "ns_per_pkt": 255.5,
+    "gbps": 13.117013,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": 0,
+    "delta_drops": 0,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "dist": "uniform",
+    "pcap_packets": 1048576,
+    "flows_touched": 1048576,
+    "loops": 2,
+    "elapsed_s": 0.462758,
+    "ns_per_pkt_basis": "cpu_time/pkts",
+    "repeat": 3,
+    "pps_min_max": [
+     4350050.0,
+     4538505.6
+    ]
+   }
+  },
+  {
+   "backend": "pcap",
+   "workers": 4,
+   "pkt_size": "imix",
+   "flows": 1048576,
+   "metrics": {
+    "pps": 14717324.7,
+    "mpps_per_core": 3.6793311749999997,
+    "ns_per_pkt": 269.4,
+    "gbps": 42.597873,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": 0,
+    "delta_drops": 0,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "dist": "uniform",
+    "pcap_packets": 1048576,
+    "flows_touched": 1048576,
+    "loops": 2,
+    "elapsed_s": 0.142495,
+    "ns_per_pkt_basis": "cpu_time/pkts",
+    "repeat": 3,
+    "pps_min_max": [
+     14578979.9,
+     15483710.2
+    ]
+   }
+  }
+ ]
+}
