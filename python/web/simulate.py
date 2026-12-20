@@ -125,7 +125,7 @@ def send_net_summary(t):
           "pps": pkts, "mbps": round(byts * 8 / 1e6, 3),
           "total_pkts": pkts * t, "total_bytes": byts * t,
           "active_flows": 1200 + random.randint(0, 50), "flow_capacity": 65536,
-          "flows_untracked": 0, "kernel_pkts": pkts, "kernel_drops": random.choice((0, 0, 0, 12)),
+          "flows_untracked": 0, "workers": 4, "delta_drops": 0, "kernel_pkts": pkts, "kernel_drops": random.choice((0, 0, 0, 12)),
           "sampled": 50,
           "protocols": [["TCP", int(pkts * .8), int(byts * .85)], ["UDP", int(pkts * .18), int(byts * .14)],
                         ["ICMP", int(pkts * .02), int(byts * .01)]],

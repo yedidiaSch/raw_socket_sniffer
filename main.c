@@ -9,6 +9,7 @@
 #include <signal.h>
 #include <string.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 // Global flag. sig_atomic_t is the only type the C standard guarantees can be
 // written safely from within a signal handler.
@@ -20,7 +21,8 @@ void handle_signal(int signal) {
 }
 
 static void usage(const char* prog) {
-    printf("Usage: %s <interface> [--dashboard ENDPOINT]\n"
+    printf("Usage: %s <interface> [--workers N] [--dashboard ENDPOINT]\n"
+           "  N:        capture threads in managed mode (default: min(4, CPUs); monitor mode uses 1)\n"
            "  ENDPOINT: unix:@NAME (default %s), unix:/PATH, or udp:HOST:PORT\n",
            prog, DASHBOARD_DEFAULT_ENDPOINT);
 }
@@ -31,9 +33,17 @@ int main(int argc, char** argv) {
 
     const char* interface = NULL;
     const char* endpoint = NULL;   // NULL -> DASHBOARD_DEFAULT_ENDPOINT
+    long workers = 0;              // 0 -> automatic
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--dashboard") == 0 && i + 1 < argc) {
             endpoint = argv[++i];
+        } else if (strcmp(argv[i], "--workers") == 0 && i + 1 < argc) {
+            char* end = NULL;
+            workers = strtol(argv[++i], &end, 10);
+            if (*end != '\0' || workers < 1 || workers > NETSTATS_MAX_WORKERS) {
+                fprintf(stderr, "[ERROR] --workers must be 1..%d\n", NETSTATS_MAX_WORKERS);
+                return 1;
+            }
         } else if (argv[i][0] != '-' && !interface) {
             interface = argv[i];
         } else {
@@ -67,40 +77,34 @@ int main(int argc, char** argv) {
     // Stateful WiFi device inventory + security analysis (monitor mode).
     tracker_init();
 
-    // Managed mode: flow table + per-second summaries (data/control split).
-    if (!is_monitor && netstats_init(NETSTATS_DEFAULT_FLOWS) != 0) {
-        fprintf(stderr, "[ERROR] Could not allocate the flow table\n");
+    // Managed mode: one statistics state per capture worker (no sharing).
+    if (is_monitor) {
+        workers = 1;
+    } else if (workers == 0) {
+        long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+        workers = cpus < 1 ? 1 : (cpus > 4 ? 4 : cpus);
+    }
+    if (!is_monitor && netstats_init((unsigned)workers, NETSTATS_DEFAULT_FLOWS) != 0) {
+        fprintf(stderr, "[ERROR] Could not allocate the flow tables\n");
         return 1;
     }
-    
-    log_message("[INFO] Initializing Sniffer on %s (%s mode)...\n", 
+
+    log_message("[INFO] Initializing Sniffer on %s (%s mode)...\n",
                 interface, is_monitor ? "Monitor" : "Managed");
     log_message("[INFO] Dashboard endpoint: %s\n", dashboard_endpoint());
 
-    // 1. Create Socket (Standard)
-    int sock_fd = create_raw_socket(interface);
-    if (sock_fd == -1) return 1;
+    // Blocking: worker threads capture, this thread runs the control plane.
+    int rc = capture_run(interface, (unsigned)workers, !is_monitor);
 
-    // 2. Setup Zero-Copy Engine
-    if (setup_zero_copy_ring(sock_fd) != 0) {
-        close_raw_socket(sock_fd, interface);
-        return 1;
-    }
-
-    // 3. Start The Loop (Blocking)
-    start_zero_copy_capture(sock_fd);
-
-    // 4. Final security report (capture loop has exited, so no concurrency).
-    //    Logger is still running here so the summary line is delivered.
-    if (is_monitor) {
+    // Final security report (capture threads have exited, so no concurrency).
+    // Logger is still running here so the summary line is delivered.
+    if (rc == 0 && is_monitor) {
         tracker_final_report();
     }
 
-    // 5. Cleanup
     netstats_free();
-    cleanup_zero_copy_ring();
-    close_raw_socket(sock_fd, interface);
     cleanup_logger();
+    if (rc != 0) return 1;
 
     printf("Sniffer stopped gracefully.\n");
     return 0;

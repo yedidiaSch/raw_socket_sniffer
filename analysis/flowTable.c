@@ -79,16 +79,16 @@ static inline int key_eq(const FlowKey* a, const FlowKey* b) {
     return memcmp(a, b, sizeof(FlowKey)) == 0;
 }
 
-FlowEntry* flowtable_update(FlowTable* t, const FlowKey* k, uint32_t wire_len,
-                            uint8_t tcp_flags, uint32_t now_s) {
+static inline FlowEntry* upsert(FlowTable* t, const FlowKey* k, uint32_t pkts, uint64_t bytes,
+                                uint8_t tcp_flags, uint32_t now_s) {
     const uint32_t h = flowkey_hash(k);
     uint32_t i = h & t->mask;
 
     for (uint32_t probe = 0; probe < FLOWTABLE_MAX_PROBE; probe++, i = (i + 1) & t->mask) {
         FlowEntry* e = &t->entries[i];
         if (e->hash == h && key_eq(&e->key, k)) {        // hit: the common case
-            e->pkts++;
-            e->bytes += wire_len;
+            e->pkts += pkts;
+            e->bytes += bytes;
             e->tcp_flags |= tcp_flags;
             e->last_seen_s = now_s;
             return e;
@@ -96,8 +96,8 @@ FlowEntry* flowtable_update(FlowTable* t, const FlowKey* k, uint32_t wire_len,
         if (e->hash == 0) {                               // empty: insert here
             e->key = *k;
             e->hash = h;
-            e->pkts = 1;
-            e->bytes = wire_len;
+            e->pkts = pkts;
+            e->bytes = bytes;
             e->tcp_flags = tcp_flags;
             e->last_seen_s = now_s;
             t->rep_bytes[i] = 0;
@@ -106,8 +106,26 @@ FlowEntry* flowtable_update(FlowTable* t, const FlowKey* k, uint32_t wire_len,
             return e;
         }
     }
-    t->dropped++;
+    t->dropped += pkts;
     return NULL;
+}
+
+FlowEntry* flowtable_update(FlowTable* t, const FlowKey* k, uint32_t wire_len,
+                            uint8_t tcp_flags, uint32_t now_s) {
+    return upsert(t, k, 1, wire_len, tcp_flags, now_s);
+}
+
+FlowEntry* flowtable_add(FlowTable* t, const FlowKey* k, uint32_t pkts, uint64_t bytes,
+                         uint32_t now_s) {
+    return upsert(t, k, pkts, bytes, 0, now_s);
+}
+
+void flowtable_clear(FlowTable* t) {
+    memset(t->entries, 0, (size_t)t->capacity * sizeof(FlowEntry));
+    memset(t->rep_bytes, 0, (size_t)t->capacity * sizeof(uint64_t));
+    memset(t->rep_pkts, 0, (size_t)t->capacity * sizeof(uint32_t));
+    t->count = 0;
+    t->dropped = 0;
 }
 
 const FlowEntry* flowtable_find(const FlowTable* t, const FlowKey* k) {
@@ -170,4 +188,32 @@ void flowtable_collect_deltas(FlowTable* t, flow_delta_fn fn, void* ctx) {
         t->rep_bytes[i] = e->bytes;
         if (fn) fn(e, dp, db, ctx);
     }
+}
+
+uint32_t flowtable_sweep(FlowTable* t, uint32_t start, uint32_t count, uint32_t now_s,
+                         uint32_t idle_s, flow_delta_fn fn, void* ctx, uint32_t* removed) {
+    uint32_t i = start & t->mask;
+    uint32_t n_removed = 0;
+    if (count > t->capacity) count = t->capacity;
+
+    for (uint32_t n = 0; n < count; n++, i = (i + 1) & t->mask) {
+        // Loop on the same slot: deleting it may pull a later entry into it,
+        // and that entry needs its delta reported and its age checked too.
+        for (;;) {
+            FlowEntry* e = &t->entries[i];
+            if (e->hash == 0) break;
+            const uint32_t dp = e->pkts - t->rep_pkts[i];
+            const uint64_t db = e->bytes - t->rep_bytes[i];
+            if (dp || db) {
+                t->rep_pkts[i] = e->pkts;
+                t->rep_bytes[i] = e->bytes;
+                if (fn) fn(e, dp, db, ctx);
+            }
+            if (now_s - e->last_seen_s <= idle_s) break;
+            delete_at(t, i);
+            n_removed++;
+        }
+    }
+    if (removed) *removed = n_removed;
+    return i;
 }

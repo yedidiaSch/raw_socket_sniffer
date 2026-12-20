@@ -157,6 +157,8 @@ function renderNet(net) {
     kpi(net.active_flows.toLocaleString(), "active flows") +
     kpi(net.kernel_drops, "kernel drops", net.kernel_drops > 0) +
     kpi(net.flows_untracked, "untracked (table full)", net.flows_untracked > 0) +
+    kpi(net.delta_drops ?? 0, "delta drops", (net.delta_drops ?? 0) > 0) +
+    kpi(net.workers ?? 1, "capture threads") +
     kpi(net.sampled, "sampled to stream");
   $("flow-table").querySelector("tbody").innerHTML = net.flows.map((f) => `<tr>
       <td>${esc(f.src)}:${f.sport} → ${esc(f.dst)}:${f.dport}</td>

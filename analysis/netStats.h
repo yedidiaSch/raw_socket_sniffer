@@ -1,14 +1,25 @@
 /**
  * @file netStats.h
- * @brief Managed-mode (Ethernet) data plane: aggregation + sampling.
+ * @brief Managed-mode (Ethernet) aggregation: per-worker data plane, one
+ *        control plane.
  *
- * Instead of sending every packet to the dashboard, the capture thread
- * aggregates in C (flow table, protocol counters) and the dashboard receives:
- *   1. one "net_summary" JSON per second (top flows, top talkers, protocol mix,
- *      rates, kernel/flow-table drop counters), and
- *   2. a capped sample of individual packets for the live stream.
+ * THREADING MODEL
+ *   Workers (one per capture thread) own all their state: a flow table,
+ *   counters, a sampling budget. Nothing on the hot path takes a lock or
+ *   issues a lock-prefixed instruction.
+ *     - Counters are published with relaxed atomic stores (plain moves on
+ *       x86); only the owning worker writes them.
+ *     - netstats_worker_tick() advances an incremental sweep of the worker's
+ *       flow table (a full pass about once per second): it pushes per-flow
+ *       deltas into a lock-free SPSC ring and expires idle flows. The work
+ *       per tick is bounded by elapsed time, so there is no once-per-second
+ *       pause on the capture thread.
+ *   The control thread (one) drains every worker's ring into a merge table
+ *   and, once per second, computes top flows / talkers, builds the JSON and
+ *   sends it. It never touches a worker's flow table.
  *
- * THREADING: all functions run on the capture thread.
+ * The dashboard receives one "net_summary" per second plus a capped sample of
+ * packets (logger thread) for the live stream.
  */
 #ifndef NETSTATS_H
 #define NETSTATS_H
@@ -18,30 +29,49 @@
 
 #include "Types.h"
 
-#define NETSTATS_DEFAULT_FLOWS      65536  // 4 MB of flow entries
-#define NETSTATS_SAMPLES_PER_SEC    50     // live-stream packets sent per second
+#define NETSTATS_DEFAULT_FLOWS      65536  // per worker: 4 MB of flow entries
+#define NETSTATS_SAMPLES_PER_SEC    50     // live-stream packets per second (all workers)
 #define NETSTATS_IDLE_TIMEOUT_S     60
 #define NETSTATS_TOP_N              10
+#define NETSTATS_MAX_WORKERS        64
 
-int  netstats_init(uint32_t flow_capacity);
+typedef struct NsWorker NsWorker;
+
+/** Allocates n_workers workers (each with its own flow table) and the control
+ *  state. Call before any thread starts. Returns 0 on success. */
+int  netstats_init(unsigned n_workers, uint32_t flow_capacity_per_worker);
 void netstats_free(void);
+unsigned netstats_workers(void);
+NsWorker* netstats_worker(unsigned i);
 
-/** Per packet: update counters and the flow table. Returns 1 if this packet
- *  should also be sent as a live-stream sample. */
-int  netstats_observe(const PacketMetadata* meta);
+// ---- Worker (capture thread) side -----------------------------------------
 
-/** Cheap check (coarse clock): is the once-per-second report due? */
-int  netstats_report_due(void);
+/** Per packet: counters + flow table. Returns 1 if the packet should also be
+ *  sent as a live-stream sample. w == NULL (not initialized) returns 1. */
+int  netstats_observe(NsWorker* w, const PacketMetadata* meta);
 
-/** Emits the summary over the dashboard transport and starts a new interval.
- *  kernel_pkts/kernel_drops come from PACKET_STATISTICS for the interval. */
-void netstats_report(uint32_t kernel_pkts, uint32_t kernel_drops);
+/** Call after each ring block and on idle polls: refreshes the worker's clock
+ *  and sampling budget, advances the time-paced table sweep. */
+void netstats_worker_tick(NsWorker* w);
 
-/** Same report written into buf instead of sent (tests). Returns length. */
+/** Sweeps the whole table now (tests, shutdown). */
+void netstats_worker_flush(NsWorker* w);
+
+// ---- Control thread side ---------------------------------------------------
+
+/** Moves pending flow deltas from all workers into the merge table. */
+void netstats_control_drain(void);
+
+/** Builds the summary for the interval since the previous one (drains first)
+ *  and starts a new interval. Returns the JSON length. */
 size_t netstats_build_report(char* buf, size_t n, double interval_s,
                              uint32_t kernel_pkts, uint32_t kernel_drops);
 
-/** Test hooks: drive the clock explicitly. */
+/** Build + send over the dashboard transport. The interval is measured here.
+ *  kernel_pkts/kernel_drops: PACKET_STATISTICS summed over the workers. */
+void netstats_report(uint32_t kernel_pkts, uint32_t kernel_drops);
+
+/** Test hook: freeze every worker's clock at now_s. */
 void netstats_set_time_for_test(uint32_t now_s);
 
 #endif // NETSTATS_H

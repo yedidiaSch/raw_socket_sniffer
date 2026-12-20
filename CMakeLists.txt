@@ -81,6 +81,24 @@ if(SNIFFER_BUILD_TESTS)
     target_link_options(test_dashboard_sender PRIVATE -fsanitize=address,undefined)
     target_link_libraries(test_dashboard_sender PRIVATE Threads::Threads)
     add_test(NAME dashboard_sender COMMAND test_dashboard_sender)
+
+    # ThreadSanitizer (cannot be combined with ASan): data races between the
+    # capture workers and the control thread fail this test.
+    add_executable(test_concurrency tests/test_concurrency.c ${CORE_SOURCES})
+    target_include_directories(test_concurrency PRIVATE
+        $<TARGET_PROPERTY:sniffer_core,INTERFACE_INCLUDE_DIRECTORIES>)
+    target_compile_options(test_concurrency PRIVATE -fsanitize=thread -O1 -g)
+    target_link_options(test_concurrency PRIVATE -fsanitize=thread)
+    target_link_libraries(test_concurrency PRIVATE Threads::Threads)
+    # setarch -R: TSan's shadow memory needs the classic address layout; recent
+    # kernels randomize mmap bases more than it supports ("unexpected memory mapping").
+    find_program(SETARCH setarch)
+    if(SETARCH)
+        add_test(NAME concurrency COMMAND ${SETARCH} ${CMAKE_SYSTEM_PROCESSOR} -R $<TARGET_FILE:test_concurrency>)
+    else()
+        add_test(NAME concurrency COMMAND test_concurrency)
+    endif()
+    set_tests_properties(concurrency PROPERTIES ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1")
 endif()
 
 # Build type configuration

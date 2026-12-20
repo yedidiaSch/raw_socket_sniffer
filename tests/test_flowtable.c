@@ -112,6 +112,58 @@ static void test_deltas(void) {
     flowtable_free(&t);
 }
 
+// Incremental sweep vs. a model: random traffic, random slice sizes, clock
+// jumps that expire flows. Invariant: every packet is reported exactly once
+// as a delta (none lost to expiry or backward shifts, none doubled), and
+// flows idle past the timeout are gone after a full pass.
+typedef struct { uint64_t pkts[512]; uint64_t bytes[512]; } DeltaSum;
+static void sweep_sum(const FlowEntry* e, uint32_t dp, uint64_t db, void* ctx) {
+    DeltaSum* s = ctx;
+    uint32_t id; memcpy(&id, e->key.src, 4);
+    s->pkts[id] += dp;
+    s->bytes[id] += db;
+}
+
+static void test_sweep_random_vs_model(void) {
+    FlowTable t;
+    CHECK(flowtable_init(&t, 256) == 0);       // small: long probe chains, many shifts
+    static DeltaSum got;
+    memset(&got, 0, sizeof(got));
+    uint64_t want_pkts[512] = {0}, want_bytes[512] = {0};
+    uint32_t last_seen[512] = {0};
+    uint32_t now = 1000, cursor = 0, seed = 0xC0FFEEu;
+
+    for (int step = 0; step < 200000; step++) {
+        seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+        uint32_t r = seed;
+        if ((r & 7) != 0) {                       // traffic on one of 200 flows
+            uint32_t id = (r >> 8) % 200;
+            uint32_t len = 60 + (r >> 20) % 1400;
+            FlowKey k; memset(&k, 0, sizeof(k));
+            memcpy(k.src, &id, 4); k.ip_version = 4; k.proto = 6;
+            if (flowtable_update(&t, &k, len, 0, now)) {
+                want_pkts[id]++; want_bytes[id] += len; last_seen[id] = now;
+            }
+        } else if ((r & 0xF0) == 0) {
+            now += (r >> 12) % 40;                // time passes, sometimes past the timeout
+        } else {
+            cursor = flowtable_sweep(&t, cursor, 1 + (r >> 16) % 64, now, 30, sweep_sum, &got, NULL);
+        }
+    }
+    flowtable_sweep(&t, cursor, t.capacity, now, 30, sweep_sum, &got, NULL);  // full pass
+
+    int mismatched = 0;
+    for (int id = 0; id < 200; id++) {
+        if (got.pkts[id] != want_pkts[id] || got.bytes[id] != want_bytes[id]) mismatched++;
+        FlowKey k; memset(&k, 0, sizeof(k));
+        uint32_t u = (uint32_t)id; memcpy(k.src, &u, 4); k.ip_version = 4; k.proto = 6;
+        const FlowEntry* e = flowtable_find(&t, &k);
+        if (want_pkts[id] && now - last_seen[id] > 30) CHECK(e == NULL);   // expired
+    }
+    CHECK(mismatched == 0);
+    flowtable_free(&t);
+}
+
 static PacketMetadata meta_tcp(uint8_t last_octet, uint16_t dport, int size) {
     PacketMetadata m; memset(&m, 0, sizeof(m));
     m.ip_version = 4; m.l3_protocol = IPPROTO_TCP; m.ether_type = 0x0800;
@@ -122,16 +174,19 @@ static PacketMetadata meta_tcp(uint8_t last_octet, uint16_t dport, int size) {
 }
 
 static void test_net_summary(void) {
-    CHECK(netstats_init(1024) == 0);
+    CHECK(netstats_init(1, 1024) == 0);
+    NsWorker* w = netstats_worker(0);
+    CHECK(w != NULL);
     netstats_set_time_for_test(100);
     int sampled = 0;
     PacketMetadata big = meta_tcp(5, 443, 1500), small = meta_tcp(6, 80, 100);
     PacketMetadata arp; memset(&arp, 0, sizeof(arp)); arp.ether_type = 0x0806; arp.packet_size = 60;
-    for (int i = 0; i < 1000; i++) sampled += netstats_observe(&big);
-    for (int i = 0; i < 10; i++) sampled += netstats_observe(&small);
-    sampled += netstats_observe(&arp);
+    for (int i = 0; i < 1000; i++) sampled += netstats_observe(w, &big);
+    for (int i = 0; i < 10; i++) sampled += netstats_observe(w, &small);
+    sampled += netstats_observe(w, &arp);
     CHECK(sampled <= NETSTATS_SAMPLES_PER_SEC);
     CHECK(sampled > 0);
+    netstats_worker_flush(w);   // the worker hands its flow deltas over
 
     char buf[8192];
     size_t len = netstats_build_report(buf, sizeof(buf), 1.0, 1011, 3);
@@ -146,6 +201,7 @@ static void test_net_summary(void) {
     CHECK(first != NULL);
 
     // Second interval with no traffic: counters reset, totals kept.
+    netstats_worker_flush(w);
     len = netstats_build_report(buf, sizeof(buf), 1.0, 0, 0);
     CHECK(strstr(buf, "\"pkts\":0,") != NULL);
     CHECK(strstr(buf, "\"total_pkts\":1011") != NULL);
@@ -159,6 +215,7 @@ int main(void) {
     test_full_table_counts_drops();
     test_expire_random_vs_model();
     test_deltas();
+    test_sweep_random_vs_model();
     test_net_summary();
     if (failures) { fprintf(stderr, "%d check(s) failed\n", failures); return 1; }
     printf("all flow-table tests passed\n");

@@ -9,13 +9,13 @@ A Linux packet analyzer with a zero-copy capture engine written in C. It parses 
 ## Features
 
 ### Capture engine (C)
-- **Zero-copy capture:** `PACKET_MMAP` RX ring (`TPACKET_V2`) shared with the kernel. Frames are handed back and forth with acquire/release ordering on `tp_status`.
+- **Multi-core zero-copy capture:** N worker threads, each with its own `TPACKET_V3` block ring, joined in a `PACKET_FANOUT_HASH` group so the kernel splits traffic by flow. Blocks are handed back and forth with acquire/release ordering on the block status.
 - **Crash-safe promiscuous mode:** enabled as a socket membership (`PACKET_MR_PROMISC`), so the kernel reverts it even if the process is killed.
 - **Bounded, allocation-free logging:** a pre-allocated node pool feeds a logger thread that ships JSON datagrams to the dashboard over a Unix socket (UDP optional, for a remote dashboard).
 
 ### Managed mode (Ethernet)
 - Full L2 to L4 parsing: Ethernet II, IPv4 (IHL validated), IPv6, TCP flags, UDP, ICMP/ICMPv6.
-- **Data/control split:** every packet updates a C flow table (open addressing, 64-byte entries, no allocation on the hot path). The dashboard receives a once-per-second `net_summary` (rates, protocol mix, top talkers, top flows, kernel and flow-table drops) plus a capped packet sample, not one JSON per packet. About 32 ns per packet on the capture thread, see [docs/NDR_PLAN.md](docs/NDR_PLAN.md#results).
+- **Data/control split:** every packet updates its worker's own flow table (open addressing, 64-byte entries, no allocation or locks on the hot path). Workers pass flow deltas to a control thread over lock-free SPSC rings; the control thread merges them and sends a once-per-second `net_summary` (rates, protocol mix, top talkers, top flows, drop counters) plus a capped packet sample. About 32 ns per packet per thread, ~105 Mpps with 4 threads in the offline benchmark, see [docs/NDR_PLAN.md](docs/NDR_PLAN.md#results).
 - Parsers only read the captured bytes and never dereference misaligned headers. Bandwidth statistics use the real on-the-wire length.
 
 ### Monitor mode (802.11)
@@ -38,7 +38,7 @@ sudo apt install build-essential cmake aircrack-ng python3-venv
 Manual:
 ```bash
 cmake -S . -B build && cmake --build build
-sudo ./build/Sniffer <interface>                    # managed or monitor (auto-detected)
+sudo ./build/Sniffer <interface> [--workers N]      # managed or monitor (auto-detected)
 python/web/.venv/bin/python python/web/server.py    # http://127.0.0.1:8080
 ```
 
@@ -50,7 +50,7 @@ sudo ./build/Sniffer <interface> --dashboard udp:<dashboard-ip>:5005
 
 ## Tests and benchmark
 
-Offline tests for the parsers and the flow table (including randomized expiry against a reference model). No root needed; built with AddressSanitizer and UBSan:
+Offline tests: parsers, flow table and sweep (randomized against reference models), dashboard socket (ASan/UBSan), and workers + control thread running concurrently (ThreadSanitizer). No root needed:
 ```bash
 cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure
 ```
@@ -58,7 +58,7 @@ cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on
 Hot-path benchmark (synthetic packets through the real processing path):
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
-./build/bench_pipeline 20000000 4096      # packets, distinct flows
+./build/bench_pipeline 20000000 4096 --workers 4   # packets and flows per worker
 ```
 
 ## Project structure
@@ -68,7 +68,7 @@ Sniffer/
 ├── main.c                  # Entry point: signals, mode detection, lifecycle
 ├── socket/rawSocket.c      # AF_PACKET socket, bind, promiscuous membership
 ├── core/
-│   ├── mmapSniffer.c       # Zero-copy RX ring + capture loop
+│   ├── mmapSniffer.c       # TPACKET_V3 rings, fanout workers, control loop
 │   ├── packetParser.c      # Dispatch: managed vs monitor
 │   ├── managedMode.c       # Ethernet → IP → L4
 │   └── monitorMode.c       # Radiotap + 802.11 + EAPOL
@@ -77,7 +77,7 @@ Sniffer/
 │   ├── deviceTracker.c     # WiFi inventory + security findings
 │   ├── flowTable.c         # Allocation-free open-addressing flow table
 │   └── netStats.c          # Managed-mode aggregation, sampling, 1 Hz summary
-├── common/                 # Logger thread, dashboard sender (Unix/UDP), shared types
+├── common/                 # Logger thread, dashboard sender (Unix/UDP), SPSC ring, shared types
 ├── python/
 │   ├── app.py …            # Terminal dashboard (rich)
 │   └── web/                # Web dashboard + simulator

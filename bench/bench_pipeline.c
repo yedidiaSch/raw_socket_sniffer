@@ -2,14 +2,17 @@
  * @file bench_pipeline.c
  * @brief Offline hot-path benchmark: no root, no NIC.
  *
- * Feeds pre-built Ethernet/IPv4/TCP packets (many distinct flows) straight
- * into process_packet(), exactly as the capture loop would, and reports
- * nanoseconds per packet on the capture thread. The logger thread runs as in
- * production unless --no-logger is given.
+ * Runs the same threads as the real engine, minus the NIC: N worker threads
+ * feed pre-built Ethernet/IPv4/TCP packets (distinct flows per worker, as the
+ * kernel's fanout hash would give them) into process_packet() and tick once
+ * per "block"; the main thread is the control plane (drains flow deltas,
+ * builds the 1 Hz summary and sends it). The logger thread runs unless
+ * --no-logger is given.
  *
- *   ./build/bench_pipeline [packets] [flows] [--no-logger]
+ *   ./build/bench_pipeline [packets-per-worker] [flows-per-worker] [--workers N] [--no-logger]
  */
 #define _GNU_SOURCE
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -54,47 +57,120 @@ static void build_packet(unsigned char* p, uint32_t* seed) {
     tcp[12] = 0x50; tcp[13] = 0x10;                      // ACK
 }
 
+#define PKTS_PER_BLOCK 2048   // ~one 256 KB TPACKET_V3 block of 64-byte packets
+
+typedef struct {
+    unsigned id;
+    long n_pkts;
+    int n_flows;
+    unsigned char* pkts;
+    NsWorker* ns;
+    pthread_barrier_t* start;
+    uint64_t ns_elapsed;
+    uint64_t max_tick_ns;     // longest single tick: the worst pause the sweep adds
+    uint64_t full_pass_ns;    // one whole-table pass at once: what the old design paid every second
+} BenchWorker;
+
+static void* bench_worker(void* arg) {
+    BenchWorker* b = arg;
+    const unsigned mask = (unsigned)b->n_flows - 1;
+    for (long i = 0; i < 200000; i++)                       // warm-up
+        process_packet(b->ns, b->pkts + (size_t)(i & mask) * PKT_LEN, PKT_LEN, PKT_LEN);
+    pthread_barrier_wait(b->start);
+
+    uint64_t t0 = now_ns();
+    for (long i = 0; i < b->n_pkts; i++) {
+        process_packet(b->ns, b->pkts + (size_t)(i & mask) * PKT_LEN, PKT_LEN, PKT_LEN);
+        if ((i % PKTS_PER_BLOCK) == PKTS_PER_BLOCK - 1) {
+            uint64_t a = now_ns();
+            netstats_worker_tick(b->ns);
+            uint64_t d = now_ns() - a;
+            if (d > b->max_tick_ns) b->max_tick_ns = d;
+        }
+    }
+    // Reference: dirty every flow, then pass over the whole table at once, as
+    // the old capture loop did once per second (deltas + expiry check).
+    for (int i = 0; i < b->n_flows; i++)
+        process_packet(b->ns, b->pkts + (size_t)i * PKT_LEN, PKT_LEN, PKT_LEN);
+    uint64_t a = now_ns();
+    netstats_worker_flush(b->ns);
+    b->full_pass_ns = now_ns() - a;
+    __atomic_store_n(&b->ns_elapsed, now_ns() - t0, __ATOMIC_RELEASE);
+    return NULL;
+}
+
 int main(int argc, char** argv) {
-    long n_pkts = 5000000;
+    long n_pkts = 20000000;
     int n_flows = 4096; // power of two
+    unsigned n_workers = 1;
     int use_logger = 1;
     int pos = 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--no-logger") == 0) { use_logger = 0; continue; }
+        if (strcmp(argv[i], "--workers") == 0 && i + 1 < argc) { n_workers = (unsigned)atoi(argv[++i]); continue; }
         if (pos == 0) n_pkts = atol(argv[i]);
         else if (pos == 1) n_flows = atoi(argv[i]);
         pos++;
     }
     if (n_flows <= 0 || (n_flows & (n_flows - 1))) { fprintf(stderr, "flows must be a power of two\n"); return 1; }
-
-    unsigned char* pkts = aligned_alloc(64, (size_t)n_flows * PKT_LEN);
-    uint32_t seed = 0x12345678u;
-    for (int i = 0; i < n_flows; i++) build_packet(pkts + (size_t)i * PKT_LEN, &seed);
+    if (n_workers < 1 || n_workers > NETSTATS_MAX_WORKERS) { fprintf(stderr, "bad --workers\n"); return 1; }
 
     if (use_logger) init_logger(NULL);
     set_monitor_mode(0);
-    // Same setup as main.c in managed mode: flow table + summaries.
-    if (netstats_init(NETSTATS_DEFAULT_FLOWS) != 0) { fprintf(stderr, "netstats_init failed\n"); return 1; }
+    if (netstats_init(n_workers, NETSTATS_DEFAULT_FLOWS) != 0) { fprintf(stderr, "netstats_init failed\n"); return 1; }
 
-    const unsigned mask = (unsigned)n_flows - 1;
-    for (long i = 0; i < 200000; i++)                       // warm-up
-        process_packet(pkts + (size_t)(i & mask) * PKT_LEN, PKT_LEN, PKT_LEN);
-
-    // Mirrors the capture loop, including the every-256-packets report check
-    // (the once-per-second summary cost is therefore part of the number).
-    uint64_t t0 = now_ns();
-    for (long i = 0; i < n_pkts; i++) {
-        process_packet(pkts + (size_t)(i & mask) * PKT_LEN, PKT_LEN, PKT_LEN);
-        if ((i & 255) == 255 && netstats_report_due()) netstats_report(0, 0);
+    BenchWorker* bw = calloc(n_workers, sizeof(BenchWorker));
+    pthread_t* th = calloc(n_workers, sizeof(pthread_t));
+    pthread_barrier_t start;
+    pthread_barrier_init(&start, NULL, n_workers + 1);
+    for (unsigned w = 0; w < n_workers; w++) {
+        bw[w] = (BenchWorker){w, n_pkts, n_flows, aligned_alloc(64, (size_t)n_flows * PKT_LEN),
+                              netstats_worker(w), &start, 0, 0, 0};
+        uint32_t seed = 0x12345678u + w * 0x9E3779B9u;   // different flows per worker
+        for (int i = 0; i < n_flows; i++) build_packet(bw[w].pkts + (size_t)i * PKT_LEN, &seed);
+        pthread_create(&th[w], NULL, bench_worker, &bw[w]);
     }
-    uint64_t t1 = now_ns();
+
+    // Control plane, as in capture_run(): drain every 50 ms, report every second.
+    pthread_barrier_wait(&start);
+    const uint64_t t0 = now_ns();
+    uint64_t next_report = t0 + 1000000000ull;
+    int reports = 0;
+    unsigned finished = 0;
+    while (finished < n_workers) {
+        struct timespec ts = {0, 50 * 1000000L};
+        nanosleep(&ts, NULL);
+        netstats_control_drain();
+        if (now_ns() >= next_report) { netstats_report(0, 0); reports++; next_report += 1000000000ull; }
+        finished = 0;
+        for (unsigned w = 0; w < n_workers; w++) finished += __atomic_load_n(&bw[w].ns_elapsed, __ATOMIC_ACQUIRE) != 0;
+    }
+    for (unsigned w = 0; w < n_workers; w++) pthread_join(th[w], NULL);
+    const uint64_t wall = now_ns() - t0;
+
+    char buf[8192];
+    netstats_build_report(buf, sizeof(buf), 1.0, 0, 0);
+    const char* dd = strstr(buf, "\"delta_drops\":");
+
+    double sum_ns = 0;
+    uint64_t max_tick = 0, full_pass = 0;
+    for (unsigned w = 0; w < n_workers; w++) {
+        sum_ns += (double)bw[w].ns_elapsed / (double)n_pkts;
+        if (bw[w].max_tick_ns > max_tick) max_tick = bw[w].max_tick_ns;
+        if (bw[w].full_pass_ns > full_pass) full_pass = bw[w].full_pass_ns;
+    }
+    const double per_pkt = sum_ns / n_workers;
+    const double total = (double)n_pkts * n_workers;
+    printf("workers=%u flows/worker=%d logger=%s  %.1f ns/pkt per worker  %.2f Mpps per worker  "
+           "%.2f Mpps total (wall)  reports=%d  %.*s\n",
+           n_workers, n_flows, use_logger ? "on" : "off", per_pkt, 1000.0 / per_pkt,
+           total / ((double)wall / 1000.0), reports, dd ? (int)strcspn(dd, ",") : 0, dd ? dd : "");
+    printf("  worst tick on a capture thread: %.1f us   (a whole-table pass at once: %.1f us)\n",
+           max_tick / 1000.0, full_pass / 1000.0);
 
     if (use_logger) cleanup_logger();
     netstats_free();
-
-    double ns = (double)(t1 - t0) / (double)n_pkts;
-    printf("packets=%ld flows=%d logger=%s  %.1f ns/pkt  %.2f Mpps (capture thread)\n",
-           n_pkts, n_flows, use_logger ? "on" : "off", ns, 1000.0 / ns);
-    free(pkts);
+    for (unsigned w = 0; w < n_workers; w++) free(bw[w].pkts);
+    free(bw); free(th);
     return 0;
 }
