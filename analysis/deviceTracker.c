@@ -6,7 +6,7 @@
 #define _GNU_SOURCE
 #include "deviceTracker.h"
 #include "logger.h"
-#include "udp_sender.h"
+#include "dashboard_sender.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -558,7 +558,7 @@ static void send_dashboard_summary(const Findings* f) {
 
     if (o < LIMIT - 3) {
         o += snprintf(buf + o, sizeof(buf) - o, "]}");
-        send_udp_json(buf);
+        send_dashboard_json(buf);
     }
 }
 

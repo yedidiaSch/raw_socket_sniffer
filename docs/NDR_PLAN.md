@@ -61,12 +61,18 @@ What the summary contains: rate (pps/Mbps), totals, active flows, flows not trac
 Known limit: the report scans the whole flow table on the capture thread once per second (~0.5 ms at 64k slots). The RX ring was raised to 32 MB to absorb that pause. With fanout (Phase B, last item), each thread will own its own table and a separate thread will merge them.
 
 ## Dashboard transport (IPC)
-Today: JSON over UDP to 127.0.0.1:5005. After Phase B the volume is ~1 summary plus ≤50 samples per second, so IPC speed no longer matters. What matters is behavior:
+Was: JSON over UDP to 127.0.0.1:5005. **Now: a Linux abstract Unix datagram socket, `unix:@sniffer-dashboard`** (done 2026-12-20). After Phase B the volume is ~1 summary plus ≤50 samples per second, so IPC speed no longer matters. What matters is behavior:
 
 | Option | Pros | Cons |
 |---|---|---|
-| UDP localhost (current) | Simple; also works remote (Pandion `cluster.yaml`) | Silent drops; **the sniffer sees its own traffic when capturing `lo`** (needs the feedback guard); ~64 KB datagram cap |
-| **Unix datagram socket** (recommended for local) | Not on any network interface, so it is invisible to the capture; reliable and ordered locally; no dependency | Local only |
+| UDP localhost (before; still available) | Simple; also works remote (Pandion `cluster.yaml`) | Silent drops; **the sniffer sees its own traffic when capturing `lo`** (needs the feedback guard); ~64 KB datagram cap |
+| **Unix datagram socket** (now the default) | Not on any network interface, so it is invisible to the capture; reliable and ordered locally; no dependency | Local only |
 | ZeroMQ PUB/SUB | Many subscribers, reconnects, works over TCP for a remote collector | libzmq + pyzmq dependency and an extra I/O thread; more than this volume needs |
 
-Recommendation: Unix datagram socket as the default, keep UDP as a `--dashboard udp://host:port` option for remote, and move to ZeroMQ only when a sensor feeds several remote consumers.
+Decision: Unix datagram socket as the default, UDP kept as `--dashboard udp:HOST:PORT` for a remote dashboard, ZeroMQ only when a sensor feeds several remote consumers.
+
+How it is used:
+- Same endpoint spec on both sides: `unix:@NAME` (abstract, no file to clean up), `unix:/PATH`, or `udp:HOST:PORT`. The sniffer takes `--dashboard`; the web server, TUI and simulator take `--dashboard` or `$SNIFFER_DASHBOARD`.
+- Sends use `MSG_DONTWAIT`: a full Unix receive queue would otherwise block the capture thread (UDP just drops). Failed sends are counted and reported as `dashboard_drops` in `net_summary`.
+- The feedback-loop guard in the parser is active only with the UDP transport.
+- Abstract sockets are per network namespace: the sniffer and the dashboard must be in the same one (the normal case). Root can send to a socket bound by a normal user, so the dashboard does not need sudo.

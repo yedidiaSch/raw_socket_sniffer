@@ -71,7 +71,7 @@ int main(int argc, char** argv) {
     uint32_t seed = 0x12345678u;
     for (int i = 0; i < n_flows; i++) build_packet(pkts + (size_t)i * PKT_LEN, &seed);
 
-    if (use_logger) init_logger();
+    if (use_logger) init_logger(NULL);
     set_monitor_mode(0);
     // Same setup as main.c in managed mode: flow table + summaries.
     if (netstats_init(NETSTATS_DEFAULT_FLOWS) != 0) { fprintf(stderr, "netstats_init failed\n"); return 1; }

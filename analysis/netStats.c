@@ -14,7 +14,7 @@
 
 #include "addr.h"
 #include "flowTable.h"
-#include "udp_sender.h"
+#include "dashboard_sender.h"
 
 // ----------------------------------------------------------------- counters
 enum { P_TCP, P_UDP, P_ICMP, P_ICMPV6, P_ARP, P_IPV4, P_IPV6, P_OTHER, P_COUNT };
@@ -259,8 +259,8 @@ size_t netstats_build_report(char* buf, size_t n, double interval_s,
          (unsigned long long)(g_total_bytes + g_iv.bytes));
     outf(&o, "\"active_flows\":%u,\"flow_capacity\":%u,\"flows_untracked\":%llu,",
          g_rc.active, g_flows.capacity, (unsigned long long)dropped_iv);
-    outf(&o, "\"kernel_pkts\":%u,\"kernel_drops\":%u,\"sampled\":%u,",
-         kernel_pkts, kernel_drops, g_iv.samples);
+    outf(&o, "\"kernel_pkts\":%u,\"kernel_drops\":%u,\"sampled\":%u,\"dashboard_drops\":%lu,",
+         kernel_pkts, kernel_drops, g_iv.samples, dashboard_send_drops());
 
     outf(&o, "\"protocols\":[");
     int first = 1;
@@ -306,7 +306,7 @@ void netstats_report(uint32_t kernel_pkts, uint32_t kernel_drops) {
 
     static char json[8192];
     netstats_build_report(json, sizeof(json), interval_s, kernel_pkts, kernel_drops);
-    send_udp_json(json);
+    send_dashboard_json(json);
 
     flowtable_expire(&g_flows, g_now_s, NETSTATS_IDLE_TIMEOUT_S);
 

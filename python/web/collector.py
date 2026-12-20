@@ -1,7 +1,7 @@
 """
 collector.py — framework-agnostic state owner for the web dashboard.
 
-It consumes the UDP/JSON messages the C sniffer emits and maintains all
+It consumes the JSON datagrams the C sniffer emits and maintains all
 derived state. Message kinds:
   - packet metadata: every 802.11 frame (monitor mode), or a capped sample of
     Ethernet packets (managed mode) for the live stream;

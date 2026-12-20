@@ -1,17 +1,19 @@
 """
-server.py — FastAPI bridge between the C sniffer's UDP stream and the browser.
+server.py — FastAPI bridge between the C sniffer's datagram stream and the browser.
 
-  C sniffer --UDP/JSON:5005--> [asyncio datagram] --> Collector
+  C sniffer --JSON datagrams (unix:@sniffer-dashboard)--> [asyncio] --> Collector
                                                           |
                               WebSocket /ws  <-- 3 Hz snapshot broadcast
 
 Run from this directory:
     uvicorn server:app --host 127.0.0.1 --port 8080
 or simply:
-    python server.py
+    python server.py [--dashboard ENDPOINT]
 
-Note: only one consumer can bind UDP 5005 at a time, so run EITHER the rich TUI
-(python/app.py) OR this web dashboard, not both.
+ENDPOINT defaults to $SNIFFER_DASHBOARD, then unix:@sniffer-dashboard; use
+udp:0.0.0.0:5005 to receive from a sniffer on another machine. Only one
+consumer can bind an endpoint, so run EITHER the rich TUI (python/app.py) OR
+this web dashboard, not both.
 """
 
 import asyncio
@@ -21,17 +23,19 @@ import os
 import sys
 from pathlib import Path
 
-# Allow `python /path/to/web/server.py` from any working directory.
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# Allow `python /path/to/web/server.py` from any working directory, and import
+# the shared endpoint module from python/.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HERE)
+sys.path.insert(0, os.path.dirname(_HERE))
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from collector import Collector
+import dashboard_endpoint
 
-UDP_IP = "127.0.0.1"
-UDP_PORT = 5005
 PUSH_HZ = 3
 
 STATIC = Path(__file__).parent / "static"
@@ -40,7 +44,7 @@ collector = Collector()
 ws_clients: set[WebSocket] = set()
 
 
-class _UDPProtocol(asyncio.DatagramProtocol):
+class _DatagramProtocol(asyncio.DatagramProtocol):
     def datagram_received(self, data, addr):
         try:
             collector.ingest(json.loads(data.decode("utf-8", "replace")))
@@ -67,8 +71,9 @@ async def _broadcaster():
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
     loop = asyncio.get_running_loop()
-    transport, _ = await loop.create_datagram_endpoint(
-        _UDPProtocol, local_addr=(UDP_IP, UDP_PORT))
+    sock = dashboard_endpoint.open_receiver()
+    print(f"[*] Receiving sniffer data on {dashboard_endpoint.resolve()}")
+    transport, _ = await loop.create_datagram_endpoint(_DatagramProtocol, sock=sock)
     task = asyncio.create_task(_broadcaster())
     try:
         yield
@@ -110,5 +115,12 @@ app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
 
 
 if __name__ == "__main__":
+    import argparse
     import uvicorn
+    ap = argparse.ArgumentParser(description="Sniffer web dashboard")
+    ap.add_argument("--dashboard", help="sniffer endpoint (default: %s)"
+                    % dashboard_endpoint.DEFAULT_ENDPOINT)
+    args = ap.parse_args()
+    if args.dashboard:
+        os.environ[dashboard_endpoint.ENV_VAR] = args.dashboard
     uvicorn.run(app, host="127.0.0.1", port=8080)

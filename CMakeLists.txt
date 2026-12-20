@@ -32,7 +32,7 @@ set(CORE_SOURCES
     analysis/flowTable.c
     analysis/netStats.c
     common/logger.c
-    common/udp_sender.c
+    common/dashboard_sender.c
 )
 
 find_package(Threads REQUIRED)
@@ -73,6 +73,14 @@ if(SNIFFER_BUILD_TESTS)
     target_link_options(test_flowtable PRIVATE -fsanitize=address,undefined)
     target_link_libraries(test_flowtable PRIVATE Threads::Threads)
     add_test(NAME flowtable COMMAND test_flowtable)
+
+    add_executable(test_dashboard_sender tests/test_dashboard_sender.c ${CORE_SOURCES})
+    target_include_directories(test_dashboard_sender PRIVATE
+        $<TARGET_PROPERTY:sniffer_core,INTERFACE_INCLUDE_DIRECTORIES>)
+    target_compile_options(test_dashboard_sender PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(test_dashboard_sender PRIVATE -fsanitize=address,undefined)
+    target_link_libraries(test_dashboard_sender PRIVATE Threads::Threads)
+    add_test(NAME dashboard_sender COMMAND test_dashboard_sender)
 endif()
 
 # Build type configuration

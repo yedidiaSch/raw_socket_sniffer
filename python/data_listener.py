@@ -1,17 +1,17 @@
-import socket
 import json
+
+import dashboard_endpoint
 from collections import Counter, deque
 from datetime import datetime
 
 class PacketListener:
     """
-    Listens for UDP connection from C Sniffer and processes data.
+    Receives the C sniffer's JSON datagrams and processes them.
     """
-    def __init__(self, ip="127.0.0.1", port=5005, history_size=25):
-        # Create socket
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.bind((ip, port))
-        self.sock.setblocking(False) # Prevent interface blocking
+    def __init__(self, endpoint=None, history_size=25):
+        # Non-blocking socket on the shared endpoint (see dashboard_endpoint.py)
+        self.endpoint = dashboard_endpoint.resolve(endpoint)
+        self.sock = dashboard_endpoint.open_receiver(self.endpoint)
         
         # Data structures
         self.history = deque(maxlen=history_size) # Keep only last 25

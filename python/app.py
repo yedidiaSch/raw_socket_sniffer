@@ -6,8 +6,13 @@ from data_listener import PacketListener
 import ui_renderer
 
 def main():
-    # 1. Initialize UDP listener
-    listener = PacketListener()
+    import argparse
+    ap = argparse.ArgumentParser(description="Sniffer terminal dashboard")
+    ap.add_argument("--dashboard", help="sniffer endpoint (default: unix:@sniffer-dashboard)")
+    args = ap.parse_args()
+
+    # 1. Initialize the listener
+    listener = PacketListener(args.dashboard)
     print("[*] Dashboard initialized. Waiting for packets from C sniffer...")
 
     # 2. Create screen layout

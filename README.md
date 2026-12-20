@@ -11,7 +11,7 @@ A Linux packet analyzer with a zero-copy capture engine written in C. It parses 
 ### Capture engine (C)
 - **Zero-copy capture:** `PACKET_MMAP` RX ring (`TPACKET_V2`) shared with the kernel. Frames are handed back and forth with acquire/release ordering on `tp_status`.
 - **Crash-safe promiscuous mode:** enabled as a socket membership (`PACKET_MR_PROMISC`), so the kernel reverts it even if the process is killed.
-- **Bounded, allocation-free logging:** a pre-allocated node pool feeds a logger thread that ships JSON over UDP to the dashboard.
+- **Bounded, allocation-free logging:** a pre-allocated node pool feeds a logger thread that ships JSON datagrams to the dashboard over a Unix socket (UDP optional, for a remote dashboard).
 
 ### Managed mode (Ethernet)
 - Full L2 to L4 parsing: Ethernet II, IPv4 (IHL validated), IPv6, TCP flags, UDP, ICMP/ICMPv6.
@@ -40,6 +40,12 @@ Manual:
 cmake -S . -B build && cmake --build build
 sudo ./build/Sniffer <interface>                    # managed or monitor (auto-detected)
 python/web/.venv/bin/python python/web/server.py    # http://127.0.0.1:8080
+```
+
+The sniffer and the dashboard talk over a Unix datagram socket (`unix:@sniffer-dashboard`), so the dashboard never shows up in the capture and needs no root. For a dashboard on another machine, use UDP on both ends:
+```bash
+python/web/.venv/bin/python python/web/server.py --dashboard udp:0.0.0.0:5005
+sudo ./build/Sniffer <interface> --dashboard udp:<dashboard-ip>:5005
 ```
 
 ## Tests and benchmark
@@ -71,7 +77,7 @@ Sniffer/
 │   ├── deviceTracker.c     # WiFi inventory + security findings
 │   ├── flowTable.c         # Allocation-free open-addressing flow table
 │   └── netStats.c          # Managed-mode aggregation, sampling, 1 Hz summary
-├── common/                 # Logger thread, UDP/JSON sender, shared types
+├── common/                 # Logger thread, dashboard sender (Unix/UDP), shared types
 ├── python/
 │   ├── app.py …            # Terminal dashboard (rich)
 │   └── web/                # Web dashboard + simulator

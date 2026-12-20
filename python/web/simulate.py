@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-simulate.py — feed the dashboard with synthetic UDP traffic.
+simulate.py — feed the dashboard with synthetic sniffer messages.
 
 Lets you test the web GUI (or the rich TUI) WITHOUT root or a WiFi adapter:
-it sends the same JSON messages the C sniffer emits to 127.0.0.1:5005 —
+it sends the same JSON messages the C sniffer emits, to the same endpoint
+(default unix:@sniffer-dashboard; override with --dashboard or $SNIFFER_DASHBOARD) —
 beacons/probes (drive the inventory + RSSI chart) and a periodic
 security_report with full aps[]/clients[] + findings (drive the threats panel
 and authoritative badges).
@@ -16,13 +17,17 @@ Usage:
     # open http://127.0.0.1:8080
 """
 
+import argparse
 import json
+import os
 import random
-import socket
+import sys
 import time
 
-ADDR = ("127.0.0.1", 5005)
-sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import dashboard_endpoint  # noqa: E402
+
+sock, ADDR = None, None
 
 # (bssid, ssid, channel, base_rssi, encrypted)
 # Placeholder names and MACs: only the OUI (vendor prefix) is real, because
@@ -48,7 +53,10 @@ def jitter(base):
 
 
 def send(obj):
-    sock.sendto(json.dumps(obj).encode(), ADDR)
+    try:
+        sock.sendto(json.dumps(obj).encode(), ADDR)
+    except (ConnectionRefusedError, FileNotFoundError):
+        pass  # dashboard not running (yet): drop, like the C engine does
 
 
 def send_packets():
@@ -126,7 +134,12 @@ def send_net_summary(t):
 
 
 def main():
-    print(f"Simulating sniffer traffic -> {ADDR[0]}:{ADDR[1]}  (Ctrl+C to stop)")
+    global sock, ADDR
+    ap = argparse.ArgumentParser(description="Feed the dashboards synthetic sniffer data")
+    ap.add_argument("--dashboard", help="endpoint (default: unix:@sniffer-dashboard)")
+    endpoint = dashboard_endpoint.resolve(ap.parse_args().dashboard)
+    sock, ADDR = dashboard_endpoint.open_sender(endpoint)
+    print(f"Simulating sniffer traffic -> {endpoint}  (Ctrl+C to stop)")
     tick = 0
     while True:
         send_packets()
