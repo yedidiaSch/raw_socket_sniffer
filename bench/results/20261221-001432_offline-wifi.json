@@ -1,0 +1,146 @@
+{
+ "schema": "sniffer-bench-results/1",
+ "created": "2026-12-21T00:14:32",
+ "label": "monitor mode replay, median of 3",
+ "mode": "offline-wifi",
+ "git_sha": "238f371",
+ "git_dirty": false,
+ "host": {
+  "cpu": "13th Gen Intel(R) Core(TM) i5-13420H",
+  "threads": 12,
+  "kernel": "7.0.0-44-generic",
+  "l3": "12 MiB",
+  "arch": "x86_64",
+  "governor": "powersave"
+ },
+ "runs": [
+  {
+   "backend": "pcap",
+   "workers": 1,
+   "pkt_size": "wifi",
+   "flows": 64,
+   "metrics": {
+    "pps": 3233184.2,
+    "mpps_per_core": 3.2331842,
+    "ns_per_pkt": 619.3,
+    "gbps": 10.641181,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": null,
+    "delta_drops": null,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "aps": 24,
+    "clients": 40,
+    "pcap_packets": 500000,
+    "loops": 5,
+    "elapsed_s": 0.785553,
+    "tracker_matches_truth": true,
+    "ns_per_pkt_basis": "cpu_time/pkts",
+    "repeat": 3,
+    "pps_min_max": [
+     3182471.0,
+     3254007.9
+    ]
+   }
+  },
+  {
+   "backend": "pcap",
+   "workers": 1,
+   "pkt_size": "wifi",
+   "flows": 384,
+   "metrics": {
+    "pps": 3094918.5,
+    "mpps_per_core": 3.0949185,
+    "ns_per_pkt": 648.9,
+    "gbps": 10.196905,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": null,
+    "delta_drops": null,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "aps": 128,
+    "clients": 256,
+    "pcap_packets": 500000,
+    "loops": 5,
+    "elapsed_s": 0.807776,
+    "tracker_matches_truth": true,
+    "ns_per_pkt_basis": "cpu_time/pkts",
+    "repeat": 3,
+    "pps_min_max": [
+     2987592.5,
+     3097273.0
+    ]
+   }
+  },
+  {
+   "backend": "pcap",
+   "workers": 1,
+   "pkt_size": "wifi",
+   "flows": 768,
+   "metrics": {
+    "pps": 2823491.0,
+    "mpps_per_core": 2.823491,
+    "ns_per_pkt": 709.6,
+    "gbps": 9.298029,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": null,
+    "delta_drops": null,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "aps": 256,
+    "clients": 512,
+    "pcap_packets": 500000,
+    "loops": 5,
+    "elapsed_s": 0.86567,
+    "tracker_matches_truth": true,
+    "ns_per_pkt_basis": "cpu_time/pkts",
+    "repeat": 3,
+    "pps_min_max": [
+     2816239.6,
+     2887936.9
+    ]
+   }
+  },
+  {
+   "backend": "pcap",
+   "workers": 1,
+   "pkt_size": "wifi",
+   "flows": 1500,
+   "metrics": {
+    "pps": 2553449.3,
+    "mpps_per_core": 2.5534493,
+    "ns_per_pkt": 781.1,
+    "gbps": 8.391093,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": null,
+    "delta_drops": null,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "aps": 500,
+    "clients": 1000,
+    "pcap_packets": 500000,
+    "loops": 5,
+    "elapsed_s": 0.979068,
+    "tracker_matches_truth": true,
+    "ns_per_pkt_basis": "cpu_time/pkts",
+    "repeat": 3,
+    "pps_min_max": [
+     2518900.7,
+     2613267.7
+    ]
+   }
+  }
+ ]
+}

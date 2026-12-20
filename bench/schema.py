@@ -6,9 +6,9 @@
 """
 import json, re, sys
 
-MODES = {"offline-pipeline", "offline-pcap", "live-veth"}
+MODES = {"offline-pipeline", "offline-pcap", "offline-wifi", "live-veth"}
 BACKENDS = {"pipeline", "pcap", "mmap_v3", "recvfrom", "recvmmsg"}
-SIZES = {"64", "512", "1500", "imix"}
+SIZES = {"64", "512", "1500", "imix", "wifi"}   # wifi: 802.11 scenario mix (offline-wifi)
 METRICS = ["pps", "mpps_per_core", "ns_per_pkt", "gbps", "cycles_per_pkt", "drop_pct",
            "kernel_drops", "delta_drops", "lossless_max_pps", "latency_us"]
 CREATED = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d")

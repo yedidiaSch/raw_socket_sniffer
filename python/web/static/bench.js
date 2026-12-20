@@ -20,6 +20,13 @@ const MODE_INFO = {
           "It shows analysis capacity, not a link rate. ns/packet is CPU time per packet.",
     x: "flows in the capture",
   },
+  "offline-wifi": {
+    name: "Monitor mode (WiFi replay)",
+    note: "A synthetic 802.11 capture (radiotap) replayed through the monitor-mode path: frame parser and WiFi tracker " +
+          "(access points, clients, open / hidden / evil-twin / karma networks, deauth floods). Every run is checked against the " +
+          "scenario's known answer. One thread: the tracker is single-threaded. ns/packet is CPU time per frame.",
+    x: "stations (APs + clients)",
+  },
   "live-veth": {
     name: "Live capture (veth)",
     note: "Real packets from kernel pktgen over a veth pair, received by each capture backend. " +
@@ -48,7 +55,9 @@ function fmtNum(v, d = 2) {
   if (typeof v !== "number") return typeof v === "object" ? JSON.stringify(v) : String(v);
   return Math.abs(v) >= 1000 ? Math.round(v).toLocaleString("en-US") : (+v.toFixed(d)).toString();
 }
-function sizeLabel(s) { return s === "imix" ? "IMIX" : s + " B"; }
+function sizeLabel(s) { return s === "imix" ? "IMIX" : s === "wifi" ? "802.11 mix" : s + " B"; }
+// unit of the x dimension, in words
+function xUnit(per) { return per ? "flows/worker" : state.mode === "offline-wifi" ? "stations" : "flows"; }
 function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 
 // ---------- data ----------
@@ -256,7 +265,7 @@ function deltaHtml(a, b, higherIsBetter) {
   return `<span class="delta ${good ? "up" : "down"}">${pct > 0 ? "+" : ""}${pct.toFixed(0)}% vs B</span>`;
 }
 function cfg(r, perWorker) {
-  const parts = [`${r.workers} worker${r.workers > 1 ? "s" : ""}`, `${fmtFlows(r.x)} ${perWorker ? "flows/worker" : "flows"}`];
+  const parts = [`${r.workers} worker${r.workers > 1 ? "s" : ""}`, `${fmtFlows(r.x)} ${xUnit(perWorker)}`];
   if (uniq(CUR.rows.map((q) => q.backend)).length > 1) parts.unshift(r.backend);
   return parts.join(" · ");
 }
@@ -293,8 +302,8 @@ function renderTiles(rows, rowsB) {
     const be = withNs[0].backend;
     const a = withNs.find((r) => r.backend === be && r.workers === w0 && r.x === xs[0]);
     const b = withNs.find((r) => r.backend === be && r.workers === w0 && r.x === xs[xs.length - 1]);
-    html += a && b ? tile("Memory wall", "×" + (b.ns / a.ns).toFixed(1), "slower",
-      `${fmtNs(a.ns)} → ${fmtNs(b.ns)} ns per packet from ${fmtFlows(a.x)} to ${fmtFlows(b.x)} ${per ? "flows/worker" : "flows"} (${w0} worker${w0 > 1 ? "s" : ""})`)
+    html += a && b ? tile(state.mode === "offline-wifi" ? "Cost of a bigger network" : "Memory wall", "×" + (b.ns / a.ns).toFixed(1), "slower",
+      `${fmtNs(a.ns)} → ${fmtNs(b.ns)} ns per packet from ${fmtFlows(a.x)} to ${fmtFlows(b.x)} ${xUnit(per)} (${w0} worker${w0 > 1 ? "s" : ""})`)
       : tile("Memory wall", "—", "", "needs the same config at two flow counts");
   } else html += tile("Memory wall", "—", "", "this run has a single flow count");
 
@@ -306,7 +315,7 @@ function renderTiles(rows, rowsB) {
     const hi = ok.find((r) => r.backend === be && r.x === x0 && r.workers === ws[ws.length - 1]);
     if (lo && hi) {
       const sp = hi.mpps / lo.mpps, eff = (sp / (hi.workers / lo.workers)) * 100;
-      html += tile("Scaling", sp.toFixed(1) + "×", "", `${hi.workers} workers vs ${lo.workers}: ${eff.toFixed(0)}% of linear at ${fmtFlows(x0)} ${per ? "flows/worker" : "flows"}`);
+      html += tile("Scaling", sp.toFixed(1) + "×", "", `${hi.workers} workers vs ${lo.workers}: ${eff.toFixed(0)}% of linear at ${fmtFlows(x0)} ${xUnit(per)}`);
     } else html += tile("Scaling", "—", "", "needs the same config at two worker counts");
   } else html += tile("Scaling", "—", "", "this run has a single worker count");
 
@@ -314,12 +323,27 @@ function renderTiles(rows, rowsB) {
   $("limited").hidden = !limited;
 }
 
+// Which chart cards show, and how wide, before any chart measures its width.
+function layout(rows) {
+  const xs = uniq(rows.filter((r) => r.ns != null).map((r) => r.x));
+  const ok = rows.filter((r) => r.mpps != null);
+  const showWall = xs.length >= 2;
+  const showScale = uniq(ok.map((r) => r.workers)).length >= 2 && !ok.some((r) => r.limited);
+  $("card-wall").hidden = !showWall;
+  $("card-scale").hidden = !showScale;
+  $("card-wall").classList.toggle("bx-full", !showScale);
+  $("card-scale").classList.toggle("bx-full", !showWall);
+  const wifi = state.mode === "offline-wifi";
+  $("wall-title").textContent = wifi ? "Cost as the network grows" : "The memory wall";
+  $("wall-sub").textContent = wifi
+    ? "CPU per frame as the tracker sees more access points and clients. Lower is better."
+    : "Cost per packet as the flow table grows past the CPU caches. Lower is better.";
+}
+
 function renderWall(rows, rowsB) {
   const host = $("chart-wall"), lg = $("legend-wall");
   const withNs = rows.filter((r) => r.ns != null);
   const xs = sortNum(uniq(withNs.map((r) => r.x)));
-  $("card-wall").hidden = xs.length < 2;
-  $("card-scale").classList.toggle("bx-full", xs.length < 2);
   if (xs.length < 2) { host.innerHTML = ""; lg.innerHTML = ""; return; }
   const multiBe = uniq(withNs.map((r) => r.backend)).length > 1;
   const groups = uniq(withNs.map((r) => key(r.backend, r.workers)));
@@ -350,10 +374,8 @@ function renderScale(rows, rowsB) {
   const host = $("chart-scale"), lg = $("legend-scale");
   const ok = rows.filter((r) => r.mpps != null);
   const ws = sortNum(uniq(ok.map((r) => r.workers)));
-  if (ws.length < 2) { emptyChart(host, "This run uses a single worker count."); lg.innerHTML = ""; return; }
-  // generator-limited: throughput never depended on the capture threads, so there is nothing to show
-  $("card-scale").hidden = ok.some((r) => r.limited);
-  if ($("card-scale").hidden) { host.innerHTML = ""; lg.innerHTML = ""; return; }
+  if (ws.length < 2) { host.innerHTML = ""; lg.innerHTML = ""; return; }
+  if (ok.some((r) => r.limited)) { host.innerHTML = ""; lg.innerHTML = ""; return; }
   const multiBe = uniq(ok.map((r) => r.backend)).length > 1;
   const allX = sortNum(uniq(CUR.rows.map((r) => r.x)));
   const byKey = (a, b) => {
@@ -420,7 +442,7 @@ function renderMatrix(rows, rowsB) {
     $("matrix-sub").textContent = (live ? "Million packets per second really offered without a single drop" :
       "Million packets per second, total over all workers") + ". Darker is faster; ns per packet below each value.";
   }
-  const rowHead = multiBe && !multiX ? "Backend" : multiBe ? "Backend · flows" : per ? "Flows per worker" : "Flows";
+  const rowHead = multiBe && !multiX ? "Backend" : multiBe ? "Backend · flows" : per ? "Flows per worker" : state.mode === "offline-wifi" ? "Stations" : "Flows";
   let h = `<table class="bx-matrix"><thead><tr><th class="row">${esc(rowHead)}</th>` +
     ws.map((w) => `<th>${w} worker${w > 1 ? "s" : ""}</th>`).join("") + `</tr></thead><tbody>`;
   for (const g of rk) {
@@ -518,6 +540,7 @@ async function render() {
   const rows = CUR.rows.filter((r) => r.size === state.size);
   const rowsB = rowsOf(docB).filter((r) => r.size === state.size);
   renderTiles(rows, rowsB);
+  layout(rows);
   renderWall(rows, rowsB);
   renderScale(rows, rowsB);
   renderMatrix(rows, rowsB);

@@ -620,6 +620,23 @@ void tracker_tick(void) {
     last_flush = now;
 }
 
+void tracker_get_summary(TrackerSummary* out) {
+    recompute_evil_twins();
+    Findings f;
+    compute_findings(&f);
+    memset(out, 0, sizeof(*out));
+    out->aps = ap_count;
+    out->clients = client_count;
+    out->open_networks = f.open_networks;
+    out->evil_twins = f.evil_twins;
+    out->hidden = f.hidden;
+    out->karma = f.karma;
+    out->mac_leaks = f.mac_leaks;
+    out->deauth_sources = f.deauth_sources;
+    out->deauths = total_deauths;
+    out->deauth_flood = deauth_flood_active || deauth_window >= DEAUTH_FLOOD_THRESH;
+}
+
 void tracker_final_report(void) {
     deauth_flood_active = (deauth_window >= DEAUTH_FLOOD_THRESH);
     generate_report();

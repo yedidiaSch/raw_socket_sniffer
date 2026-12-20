@@ -3,6 +3,7 @@
 
   run_bench.py --mode offline-pipeline [--quick] [--repeat 3] [--label X]
   run_bench.py --mode offline-pcap     [--quick] [--dist zipf]
+  run_bench.py --mode offline-wifi     [--quick]      (monitor mode: radiotap replay, tracker checked vs truth)
   sudo run_bench.py --mode live-veth   [--quick]      (needs root; NOT runnable without it)
 
 Stdlib only. See bench/README.md and docs/BENCHMARK.md.
@@ -54,13 +55,13 @@ def perf_ok():
         if r.returncode != 0: return False
         return bool(re.search(r"^\d+,", open(t.name).read(), re.M))
 
-def run_cmd(cmd, use_perf):
+def run_cmd(cmd, use_perf, cwd=None):
     """Run cmd; returns (stdout, cycles or None)."""
     cycles = None
     if use_perf:
         tf = tempfile.NamedTemporaryFile(delete=False); tf.close()
         cmd = ["perf", "stat", "-x,", "-e", "cycles", "-o", tf.name, "--"] + cmd
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    r = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
     if use_perf:
         m = re.search(r"^(\d+),,cycles", open(tf.name).read(), re.M)
         cycles = int(m.group(1)) if m else None
@@ -174,6 +175,44 @@ def mode_pcap(a):
                 if not a.keep_data: os.unlink(path)
     return runs
 
+# ------------------------------------------------------------------ mode: offline-wifi
+def mode_wifi(a):
+    """Monitor mode without a card: synthetic radiotap scenarios replayed through the WiFi tracker.
+    flows = stations in the scenario (APs + clients); the tracker's answer is checked against
+    the generator's ground truth on every run."""
+    exe = os.path.join(a.build_dir, "Sniffer")
+    if not os.path.exists(exe): raise SystemExit("missing %s (build first)" % exe)
+    if a.tiny:    scales, npk, loops = [(8, 10)], 3000, 1
+    elif a.quick: scales, npk, loops = [(24, 40), (256, 512)], 200_000, 3
+    else:         scales, npk, loops = [(24, 40), (128, 256), (256, 512), (500, 1000)], 500_000, 5
+    keys = ["aps", "clients", "open_networks", "evil_twins", "hidden", "karma", "mac_leaks", "deauth_sources", "deauth_flood"]
+    use_perf = perf_ok(); runs = []
+    ddir = os.path.join(HERE, "data"); os.makedirs(ddir, exist_ok=True)
+    for n_aps, n_cl in scales:
+        path = os.path.join(ddir, "bench_wifi_a%d_c%d.pcap" % (n_aps, n_cl))
+        truth = gen_pcap.generate_wifi(path, npk, seed=1, n_aps=n_aps, n_clients=n_cl)
+        try:
+            ms = []; last = None; ok = True
+            for _ in range(a.repeat):
+                with tempfile.TemporaryDirectory() as cwd:          # the tracker writes its report file to cwd
+                    sj = os.path.join(cwd, "run.json")
+                    out, cyc = run_cmd([exe, "--backend", "pcap", "--pcap", path, "--loops", str(loops),
+                                        "--stats-json", sj], use_perf, cwd=cwd)
+                    j = json.load(open(sj)); last = j
+                ok = ok and all(j["wifi"][k] == truth[k] for k in keys) and j["wifi"]["deauths"] == truth["deauths"] * loops
+                pk = j["pkts"]
+                ms.append({"pps": j["pps"], "mpps_per_core": j["pps"] / 1e6, "ns_per_pkt": j.get("ns_per_pkt_cpu") or None,
+                           "gbps": j["gbps"], "cycles_per_pkt": (cyc / pk if cyc and pk else None), "drop_pct": 0.0,
+                           "kernel_drops": None, "delta_drops": None})
+            log("wifi aps=%d clients=%d -> %.2f Mpps, %.0f ns/frame, tracker %s" % (n_aps, n_cl, last["pps"] / 1e6,
+                last.get("ns_per_pkt_cpu") or 0, "matches truth" if ok else "WRONG"))
+            runs.append(finish_run("pcap", 1, "wifi", n_aps + n_cl, ms,
+                {"aps": n_aps, "clients": n_cl, "pcap_packets": truth["packets"], "loops": loops,
+                 "elapsed_s": last["elapsed_s"], "tracker_matches_truth": ok, "ns_per_pkt_basis": "cpu_time/pkts"}, a.repeat))
+        finally:
+            if not a.keep_data: os.unlink(path)
+    return runs
+
 # ------------------------------------------------------------------ mode: live-veth (requires root; not run in the dev session)
 def mode_live(a):
     if os.geteuid() != 0:
@@ -252,7 +291,7 @@ def mode_live(a):
 # ------------------------------------------------------------------ main
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--mode", required=True, choices=["offline-pipeline", "offline-pcap", "live-veth"])
+    ap.add_argument("--mode", required=True, choices=["offline-pipeline", "offline-pcap", "offline-wifi", "live-veth"])
     ap.add_argument("--quick", action="store_true", help="small matrix (~1-2 min)")
     ap.add_argument("--tiny", action="store_true", help=argparse.SUPPRESS)  # ~3 s matrix for unit tests
     ap.add_argument("--build-dir", default=os.path.join(ROOT, "build"))
@@ -267,7 +306,7 @@ def main():
     ap.add_argument("--loss-tol", type=float, default=0.0, help="live-veth: max drop_pct counted as lossless")
     a = ap.parse_args()
     a.build_dir = os.path.abspath(a.build_dir)
-    runs = {"offline-pipeline": mode_pipeline, "offline-pcap": mode_pcap, "live-veth": mode_live}[a.mode](a)
+    runs = {"offline-pipeline": mode_pipeline, "offline-pcap": mode_pcap, "offline-wifi": mode_wifi, "live-veth": mode_live}[a.mode](a)
     sha, dirty = git_info()
     now = datetime.datetime.now()
     res = {"schema": "sniffer-bench-results/1", "created": now.strftime("%Y-%m-%dT%H:%M:%S"),

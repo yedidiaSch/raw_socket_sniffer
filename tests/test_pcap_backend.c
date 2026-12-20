@@ -227,6 +227,19 @@ static void test_malformed(void) {
     put_hdr(&b, 0xa1b2c3d4u, 0, 105); put_rec(&b, f, 100, 100, 0, 0);
     expect_reject("linktype 105 (802.11)", &b); b.n = 0;
 
+    // radiotap (127) is the monitor path: run_pcap asks for managed mode, which must refuse it
+    put_hdr(&b, 0xa1b2c3d4u, 0, 127); put_rec(&b, f, 100, 100, 0, 0);
+    expect_reject("linktype 127 (radiotap) in managed mode", &b);
+    CHECK(pcap_file_linktype(write_file("rt.pcap", &b)) == 127);
+    b.n = 0;
+    put_hdr(&b, 0xa1b2c3d4u, 1, 127);
+    CHECK(pcap_file_linktype(write_file("rt_be.pcap", &b)) == 127);   // big-endian header
+    b.n = 0;
+    CHECK(pcap_file_linktype("/nonexistent/x.pcap") == -1);
+    put(&b, "\x01\x02", 2);
+    CHECK(pcap_file_linktype(write_file("short.pcap", &b)) == -1);
+    b.n = 0;
+
     put_hdr(&b, 0xa1b2c3d4u, 0, 1); put(&b, "\0\0\0\0\0\0\0\0\0\0", 10);
     expect_prefix("truncated record header", &b, 0, 0); b.n = 0;
 

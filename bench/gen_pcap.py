@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
-"""Synthetic libpcap generator (stdlib only). Output: classic pcap, usec, linktype 1.
+"""Synthetic libpcap generator (stdlib only). Output: classic pcap, usec, linktype 1 (Ethernet)
+or, with --link radiotap, linktype 127 (802.11 + radiotap: what a monitor-mode capture looks like).
 
   gen_pcap.py --packets 1000000 --flows 65536 --size imix --dist zipf --seed 1 --out bench/data/x.pcap
+  gen_pcap.py --link radiotap --packets 200000 --truth bench/data/wifi.truth.json --out bench/data/wifi.pcap
+
+--link radiotap writes a WiFi scenario with a known answer (--truth): access points (some open,
+some hidden, one evil-twin pair on different vendors, one karma AP answering many SSIDs), client
+stations (half with randomized MACs, some leaking saved networks in probe requests), a deauth
+flood from one AP, and encrypted data frames. All MACs are made up. No EAPOL frames (the sniffer
+would save them to captured_handshake.cap).
 
 --size   64|512|1500|imix   Ethernet frame length without FCS.  imix = 7:4:1 of 64/594/1518
                             (the classic "simple IMIX", avg ~354 B).
@@ -104,6 +112,94 @@ def generate(path, packets, flows, size="imix", dist="uniform", proto_mix="80:15
     with open(path, "wb") as fh: fh.write(out)
     return {"packets": packets, "flows": flows, "flows_touched": len(set(picks)), "bytes_file": len(out)}
 
+# ------------------------------------------------------------------ WiFi (radiotap) scenario
+RT_LEN = 13   # radiotap: version, pad, len, present(CHANNEL|DBM_ANTSIGNAL), freq, chan flags, dBm
+
+def _freq(ch):
+    return 2407 + 5 * ch if ch <= 14 else 5000 + 5 * ch
+
+def _radiotap(ch, dbm):
+    return struct.pack("<BBHIHHb", 0, 0, RT_LEN, (1 << 3) | (1 << 5), _freq(ch), 0x00a0 if ch <= 14 else 0x0140, dbm)
+
+def _mgmt(subtype, a1, a2, a3, seq, body):
+    fc = struct.pack("<H", subtype << 4)          # type 0 (management)
+    return fc + b"\x00\x00" + a1 + a2 + a3 + struct.pack("<H", (seq & 0xFFF) << 4) + body
+
+def _ies(ssid, ch):
+    s = ssid.encode()
+    return bytes([0, len(s)]) + s + b"\x01\x08\x82\x84\x8b\x96\x0c\x12\x18\x24" + bytes([3, 1, ch])
+
+def _beacon_body(ssid, ch, privacy):
+    cap = 0x0001 | (0x0010 if privacy else 0)     # ESS (+ Privacy)
+    return struct.pack("<QHH", 0, 100, cap) + _ies(ssid, ch)
+
+def _mac(oui, n):
+    return bytes(oui) + struct.pack(">I", n)[1:]
+
+BCAST = b"\xff" * 6
+
+def generate_wifi(path, packets, seed=1, n_aps=24, n_clients=40, deauths=40):
+    """Writes the scenario; returns the ground truth in the run record's "wifi" keys."""
+    if n_aps < 8: raise SystemExit("--aps must be >= 8 (the scenario needs open, hidden, twin and karma APs)")
+    rng = random.Random(seed)
+    chans = [1, 6, 11, 36, 44, 149]
+    OUI_A, OUI_B, OUI_C = (0x00, 0x1A, 0x2B), (0x00, 0x5C, 0x6D), (0x00, 0x3C, 0x4D)  # made up, global
+    aps = []   # (bssid, ssid, ch, privacy)
+    for i in range(n_aps):
+        aps.append([_mac(OUI_A, 0x100 + i), "net-%02d" % i, chans[i % len(chans)], 1])
+    for i in range(3): aps[i][3] = 0                               # open networks
+    aps[3][1] = aps[4][1] = ""                                     # hidden SSIDs
+    aps[5][1] = "cafe-guest"; aps[6][1] = "cafe-guest"             # evil twin...
+    aps[6][0] = _mac(OUI_B, 0x200)                                 # ...on another vendor
+    aps[7][1] = "karma-ap"                                         # answers probes for anything
+    deauth_src = aps[8 if n_aps > 8 else 2][0]
+
+    clients = []   # (mac, leaks)
+    for i in range(n_clients):
+        if i % 2: mac = bytes([0x02 | (rng.randrange(256) & 0xFC)]) + bytes(rng.randrange(256) for _ in range(5))
+        else:     mac = _mac(OUI_C, 0x300 + i)
+        clients.append((mac, i % 2 == 0 and i % 6 == 0))           # every third real-MAC client leaks
+    saved = ["home-wifi", "office", "airport-free", "hotel-lobby", "parents"]
+
+    frames = []
+    def emit(ch, dbm, frame): frames.append(_radiotap(ch, dbm) + frame)
+    seq = itertools.count()
+    # every AP beacons, every client probes (broadcast; leakers also by name), karma AP answers 5 SSIDs
+    for b, ssid, ch, prv in aps:
+        emit(ch, -40 - rng.randrange(50), _mgmt(8, BCAST, b, b, next(seq), _beacon_body(ssid, ch, prv)))
+    for mac, leaks in clients:
+        emit(6, -50 - rng.randrange(40), _mgmt(4, BCAST, mac, BCAST, next(seq), _ies("", 6)))
+        if leaks:
+            emit(6, -50 - rng.randrange(40), _mgmt(4, BCAST, mac, BCAST, next(seq), _ies(rng.choice(saved), 6)))
+    kb, _, kch, _ = aps[7]
+    for i, name in enumerate(saved):
+        emit(kch, -45, _mgmt(5, clients[i][0], kb, kb, next(seq), _beacon_body(name, kch, 0)))
+    for _ in range(deauths):                                       # deauth flood (reason 7)
+        emit(6, -42, _mgmt(12, BCAST, deauth_src, deauth_src, next(seq), b"\x07\x00"))
+    # fill with traffic that does not change the answer: beacons, broadcast probes, encrypted data
+    while len(frames) < packets:
+        r = rng.random()
+        if r < 0.25:
+            b, ssid, ch, prv = rng.choice(aps)
+            emit(ch, -40 - rng.randrange(50), _mgmt(8, BCAST, b, b, next(seq), _beacon_body(ssid, ch, prv)))
+        elif r < 0.33:
+            mac, _ = rng.choice(clients)
+            emit(6, -50 - rng.randrange(40), _mgmt(4, BCAST, mac, BCAST, next(seq), _ies("", 6)))
+        else:
+            b, _, ch, _ = rng.choice(aps); mac, _ = rng.choice(clients)
+            fc = struct.pack("<BB", 0x08, 0x41)                   # data, ToDS, Protected
+            body = bytes(rng.choice((60, 120, 600, 1400)))
+            emit(ch, -45 - rng.randrange(40), fc + b"\x00\x00" + b + mac + b + struct.pack("<H", (next(seq) & 0xFFF) << 4) + body)
+
+    out = bytearray(struct.pack("<IHHiIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 127))
+    for i, f in enumerate(frames):
+        out += struct.pack("<IIII", i // 1000000, i % 1000000, len(f), len(f)) + f
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "wb") as fh: fh.write(out)
+    return {"aps": n_aps, "clients": n_clients, "open_networks": 3, "evil_twins": 2, "hidden": 2, "karma": 1,
+            "mac_leaks": sum(1 for _, l in clients if l), "deauth_sources": 1, "deauths": deauths,
+            "deauth_flood": deauths >= 20, "packets": len(frames), "bytes_file": len(out)}
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--packets", type=int, default=1000000)
@@ -113,7 +209,19 @@ def main():
     ap.add_argument("--proto-mix", default="80:15:5")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--out", default=None)
+    ap.add_argument("--link", default="ethernet", choices=["ethernet", "radiotap"])
+    ap.add_argument("--aps", type=int, default=24, help="radiotap: access points in the scenario")
+    ap.add_argument("--clients", type=int, default=40, help="radiotap: client stations in the scenario")
+    ap.add_argument("--truth", default=None, help="radiotap: write the expected tracker counts here (JSON)")
     a = ap.parse_args()
+    if a.link == "radiotap":
+        import json
+        out = a.out or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "wifi_p%d.pcap" % a.packets)
+        t = generate_wifi(out, a.packets, a.seed, a.aps, a.clients)
+        if a.truth:
+            with open(a.truth, "w") as fh: json.dump({k: v for k, v in t.items() if k not in ("packets", "bytes_file")}, fh, indent=1)
+        print("wrote %s (%d frames, radiotap, %d APs, %d clients, %.1f MB)" % (out, t["packets"], t["aps"], t["clients"], t["bytes_file"] / 1e6))
+        return
     out = a.out or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data",
                                 "syn_%s_%s_f%d_p%d.pcap" % (a.size, a.dist, a.flows, a.packets))
     r = generate(out, a.packets, a.flows, a.size, a.dist, a.proto_mix, a.seed)
