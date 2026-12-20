@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Sniffer Benchmarks</title>
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/bench.css">
 </head>
-<body>
+<body class="bx">
   <header class="topbar">
     <div class="brand">
       <span class="logo">📡</span>
@@ -15,38 +16,70 @@
     <nav class="navlinks"><a href="/">Live</a><a href="/bench" class="active">Benchmarks</a></nav>
   </header>
 
-  <main class="bench-main">
-    <div id="empty" class="bench-card empty-state hidden">
+  <main class="bx-main">
+    <section id="empty" class="bx-empty" hidden>
       <h2>No benchmark results yet</h2>
-      <p>Run the harness (e.g. <code>bench/run_bench.py</code>) to write
-      <code>bench/results/*.json</code>, then reload. The directory can be changed with
-      <code>SNIFFER_BENCH_RESULTS</code>.</p>
-    </div>
+      <p>Run <code>python3 bench/run_bench.py --mode offline-pcap --quick</code> and reload.
+      Results are read from <code>bench/results/*.json</code> (override with <code>SNIFFER_BENCH_RESULTS</code>).</p>
+    </section>
 
-    <div id="content" class="hidden">
-      <div class="bench-card">
-        <div class="controls">
-          <label>Mode <select id="f-mode"></select></label>
-          <label>Result file (A) <select id="f-a"></select></label>
-          <label>Compare with (B) <select id="f-b"></select></label>
-          <label>Packet size <select id="f-size"></select></label>
-          <label><span id="f-flows-lbl">Flows (charts a, c)</span> <select id="f-flows"></select></label>
+    <div id="content" hidden>
+      <!-- What is being looked at -->
+      <section class="bx-head">
+        <div class="bx-tabs" id="modes" role="tablist"></div>
+        <div class="bx-pickers">
+          <label>Run <select id="pick-a"></select></label>
+          <label>Compare with <select id="pick-b"></select></label>
         </div>
-      </div>
-      <div class="bench-card"><h2>Run info</h2><div id="info" class="meta"></div></div>
-      <div id="fixture" class="fixture-banner hidden">Fixture data: this file is labelled FIXTURE and contains made-up numbers, not measurements.</div>
-      <div class="charts">
-        <div class="bench-card chart-card"><h2>(a) Throughput by backend x workers</h2><div id="c-a"></div><div class="legend" id="l-a"></div></div>
-        <div class="bench-card chart-card"><h2>(b) ns/pkt vs flows (memory wall)</h2><div id="c-b"></div><div class="legend" id="l-b"></div></div>
-        <div class="bench-card chart-card"><h2>(c) Worker scaling</h2><div id="c-c"></div><div class="legend" id="l-c"></div></div>
-      </div>
-      <div class="bench-card">
-        <h2>All runs <span id="runcount"></span></h2>
-        <div class="table-wrap" style="max-height:480px"><table id="runs"><thead></thead><tbody></tbody></table></div>
-      </div>
+      </section>
+      <p class="bx-mode-note" id="mode-note"></p>
+      <div id="fixture" class="bx-warn" hidden>This file is labelled FIXTURE: made-up numbers, not measurements.</div>
+      <div id="dirty" class="bx-warn bx-warn-soft" hidden></div>
+      <div id="limited" class="bx-warn" hidden><b>Generator-limited.</b> pktgen could not send faster than the rate shown,
+        so no backend was ever pushed to its limit and throughput does not rank them. CPU per packet at the same load does.
+        To push harder: more pktgen threads, or a real NIC pair.</div>
+
+      <div class="bx-filters" id="filters"></div>
+
+      <!-- Headline numbers -->
+      <section class="bx-tiles" id="tiles"></section>
+
+      <!-- Charts -->
+      <section class="bx-grid">
+        <article class="bx-card bx-wide" id="card-wall">
+          <header>
+            <h2>The memory wall</h2>
+            <p>Cost per packet as the flow table grows past the CPU caches. Lower is better.</p>
+          </header>
+          <div class="bx-chart" id="chart-wall"></div>
+          <div class="bx-legend" id="legend-wall"></div>
+        </article>
+        <article class="bx-card" id="card-scale">
+          <header>
+            <h2>Scaling with capture threads</h2>
+            <p>Speedup over the fewest workers, per flow count. Dotted: perfect linear scaling.</p>
+          </header>
+          <div class="bx-chart" id="chart-scale"></div>
+          <div class="bx-legend" id="legend-scale"></div>
+        </article>
+        <article class="bx-card bx-full" id="card-matrix">
+          <header>
+            <h2 id="matrix-title">Throughput matrix</h2>
+            <p id="matrix-sub">Million packets per second, total over all workers. Darker is faster.</p>
+          </header>
+          <div id="matrix"></div>
+        </article>
+      </section>
+
+      <details class="bx-card bx-runs">
+        <summary><h2>All runs <span id="runcount"></span></h2><span class="bx-hint">every metric, sortable</span></summary>
+        <div class="bx-table-wrap"><table id="runs"><thead></thead><tbody></tbody></table></div>
+      </details>
+
+      <footer class="bx-meta" id="meta"></footer>
     </div>
   </main>
-  <div id="bench-tip"></div>
+  <div id="tip" role="tooltip"></div>
   <script src="/static/bench.js"></script>
 </body>
 </html>

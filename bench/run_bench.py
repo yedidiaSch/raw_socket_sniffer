@@ -217,13 +217,21 @@ def mode_live(a):
                         lost = max(0, sent - j["pkts"])
                         drop = (lost / sent * 100) if sent else None
                         return j, sent, drop
-                    lo, hi, best = 0, maxpps, None
+                    # Binary search on the requested rate. What gets recorded is the rate pktgen really
+                    # SENT (sent / window): on veth the generator often cannot reach the request, and a
+                    # lossless trial at a rate that was never offered proves nothing.
+                    lo, hi, best, limited = 0, maxpps, None, False
                     for _ in range(iters):
                         mid = (lo + hi) / 2 if lo else hi / 4
                         j, sent, drop = trial(mid)
-                        log("live %s size=%s w=%d rate=%.0f pps -> drop %.3f%%" % (b, s, w, mid, drop if drop is not None else -1))
+                        offered = sent / win
+                        log("live %s size=%s w=%d request=%.0f sent=%.0f pps -> drop %.3f%%"
+                            % (b, s, w, mid, offered, drop if drop is not None else -1))
                         if drop is not None and drop <= a.loss_tol:
                             lo, best = mid, (j, sent, drop)
+                            if offered < 0.9 * mid:   # generator saturated: asking for more changes nothing
+                                limited = True
+                                break
                         else: hi = mid
                     # final reading at the lossless rate (or the lowest tried)
                     j, sent, drop = best if best else trial(max(1000, hi / 2))
@@ -232,8 +240,10 @@ def mode_live(a):
                         "metrics": {"pps": pps, "mpps_per_core": pps / 1e6 / w, "ns_per_pkt": j.get("ns_per_pkt_cpu") or None,
                                     "gbps": j["gbps"], "cycles_per_pkt": None, "drop_pct": drop,
                                     "kernel_drops": j["kernel_drops"], "delta_drops": j["delta_drops"],
-                                    "lossless_max_pps": lo if best else None, "latency_us": None},
+                                    "lossless_max_pps": (sent / win) if best else None, "latency_us": None},
                         "params": {"window_s": win, "iterations": iters, "loss_tolerance_pct": a.loss_tol,
+                                   "lossless_basis": "achieved", "requested_pps": lo if best else None,
+                                   "generator_limited": limited,
                                    "pktgen_threads": min(w, 2), "pps_gbps_basis": "pkts,bytes over the pktgen window", "ns_per_pkt_basis": "cpu_time/pkts", "repeat": 1}})
     finally:
         subprocess.run([netns, "down"])

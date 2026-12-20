@@ -12,8 +12,14 @@ problems (flow-table cache misses, per-packet syscalls), so the benchmark varies
 | `offline-pcap` | synthetic pcap (sizes x flows) replayed from memory by the `pcap` backend, workers pinned to a symmetric 5-tuple hash | hot path with realistic packet size mixes and flow distributions (uniform or zipf), CPU time per packet, Gbps | capture path, kernel drops, file I/O (file is loaded before the timed phase) |
 | `live-veth` | kernel pktgen in netns `snf-tx` -> veth -> `snf-rx`, sniffer on `vrx0` | the **full capture path** per backend (`mmap_v3` TPACKET_V3, `recvfrom`, `recvmmsg`): lossless max pps found by binary search (highest rate with 0 loss over a fixed window) | real NIC/driver/IRQ behaviour; veth is software, no DMA, no interrupt moderation |
 
-Only `live-veth` can rank *backends against each other*; it needs root and was written but **not run** where this
-repo's harness was authored (no sudo there). The offline modes are the runnable regression signal.
+`lossless_max_pps` is the rate pktgen really **sent** at the highest lossless step, not the rate requested from it.
+When pktgen cannot reach the requested rate (it tops out well under 1 Mpps on veth on a laptop), the search stops and
+the run is marked `params.generator_limited: true`: the receiver was never pushed to its limit, so the backends cannot
+be ranked by throughput. Rank them by CPU cost per packet (`ns_per_pkt`) instead, which is still a fair comparison
+at the same offered load. To push harder: more pktgen threads, `-m` burst, or a real NIC pair.
+
+Only `live-veth` can rank *backends against each other*; it needs root. The offline modes are the root-free
+regression signal.
 
 ## Metrics
 `pps`, `gbps`, `mpps_per_core` (= pps / workers), `ns_per_pkt` (CPU time per packet, i.e. (user+sys)/pkts for
