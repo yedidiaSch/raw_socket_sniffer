@@ -13,7 +13,8 @@
  *  - Expiry uses backward-shift deletion, so there are no tombstones and
  *    probe chains stay short.
  *
- * THREADING: single owner (the capture thread). Not thread-safe by design.
+ * THREADING: single owner. Each capture worker owns one table; the control
+ * thread owns its own merge table. Never shared between threads.
  */
 #ifndef FLOWTABLE_H
 #define FLOWTABLE_H
@@ -83,5 +84,23 @@ uint32_t flowtable_expire(FlowTable* t, uint32_t now_s, uint32_t idle_s);
  */
 typedef void (*flow_delta_fn)(const FlowEntry* e, uint32_t d_pkts, uint64_t d_bytes, void* ctx);
 void flowtable_collect_deltas(FlowTable* t, flow_delta_fn fn, void* ctx);
+
+/**
+ * Incremental pass over `count` slots starting at `start` (wrapping): for each
+ * flow, reports the delta since its last report (if any) through fn, then
+ * removes it if idle for more than idle_s. A flow's last delta is always
+ * reported before it is removed, and a delta is never reported twice, even
+ * when backward-shift deletion moves entries around the cursor.
+ * Returns the slot to continue from. *removed (optional) gets the removal count.
+ */
+uint32_t flowtable_sweep(FlowTable* t, uint32_t start, uint32_t count, uint32_t now_s,
+                         uint32_t idle_s, flow_delta_fn fn, void* ctx, uint32_t* removed);
+
+/** Adds pkts/bytes to a flow, inserting it if needed (merge tables). */
+FlowEntry* flowtable_add(FlowTable* t, const FlowKey* k, uint32_t pkts, uint64_t bytes,
+                         uint32_t now_s);
+
+/** Empties the table (keeps the allocation). */
+void flowtable_clear(FlowTable* t);
 
 #endif // FLOWTABLE_H

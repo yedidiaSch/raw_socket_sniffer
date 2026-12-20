@@ -1,40 +1,50 @@
 /**
  * @file mmapSniffer.c
- * @brief Implementation of the Zero-Copy engine.
+ * @brief Multi-threaded capture engine: TPACKET_V3 block rings + PACKET_FANOUT.
  */
-
+#define _GNU_SOURCE
 #include "mmapSniffer.h"
-#include "packetParser.h" // The dispatcher we created earlier
+#include "captureBackend.h"
+#include "packetParser.h"
 #include "logger.h"
 #include "netStats.h"
+#include "rawSocket.h"
 
-#include <stdio.h>
+#include <errno.h>
+#include <poll.h>
+#include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
-#include <sys/mman.h>
-#include <sys/socket.h>
-#include <linux/if_packet.h>
-#include <poll.h>
-#include <errno.h>
 #include <time.h>
+#include <unistd.h>
+#include <linux/if_packet.h>
+#include <net/if.h>
 #include <net/if_arp.h>
 #include <sys/ioctl.h>
-#include <net/if.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
 
-// Global flag from main.c to control the loop
+// Global flag from main.c to control the loops
 #include <signal.h>
 extern volatile sig_atomic_t keep_running;
 
-// --- Private Context (Encapsulated) ---
-// These variables are static so they are hidden from other files.
-static struct {
-    char *buffer_start;     // The pointer to the shared memory
-    size_t total_size;      // Total size of the ring
-    struct tpacket_req req; // Kernel configuration struct
-} ring_ctx;
+#define BLOCK_SIZE    (1u << 18)   // 256 KB per block; a GRO super-packet (64 KB) fits
+#define BLOCK_TIMEOUT 10           // ms: hand over a partly filled block on a slow link
+#define POLL_MS       50
 
+typedef struct {
+    int fd;
+    uint8_t* map;
+    size_t map_len;
+    struct tpacket_req3 req;
+    unsigned id;
+    NsWorker* ns;                  // NULL in monitor mode
+    pthread_t thread;
+    int started;
+    CaptureCounters* cnt;
+} Worker;
 
 /**
  * @brief Probes the kernel to check if interface creates Radiotap headers.
@@ -62,154 +72,189 @@ int is_interface_monitor_mode(const char* iface_name) {
 }
 
 
-int setup_zero_copy_ring(int sock_fd) {
-    // 0. Set TPACKET_V2 (required for tpacket2_hdr and tp_mac)
-    int version = TPACKET_V2;
-    if (setsockopt(sock_fd, SOL_PACKET, PACKET_VERSION, &version, sizeof(version)) < 0) {
-        perror("[ERROR] setsockopt PACKET_VERSION failed");
+
+/**
+ * TPACKET_V3 hands packets over in blocks instead of fixed frames: the kernel
+ * packs as many packets as fit into a block and passes the whole block when
+ * it is full or BLOCK_TIMEOUT expires. One status check and one poll per
+ * block instead of per packet, and variable-size packets waste no space.
+ */
+static int setup_ring_v3(Worker* w, size_t ring_bytes) {
+    int version = TPACKET_V3;
+    if (setsockopt(w->fd, SOL_PACKET, PACKET_VERSION, &version, sizeof(version)) < 0) {
+        perror("[ERROR] setsockopt PACKET_VERSION (TPACKET_V3)");
         return -1;
     }
-
-    // 1. Determine optimal block size (Page Aligned)
-    unsigned int block_size = getpagesize(); // Typically 4096 bytes
-    unsigned int frame_size = 2048;          // Max packet size + headers
-    
-    // Ensure block size is large enough to hold frames
-    while (block_size < frame_size) {
-        block_size <<= 1;
-    }
-
-    // 2. Configure Ring Buffer Parameters
-    memset(&ring_ctx.req, 0, sizeof(ring_ctx.req));
-    ring_ctx.req.tp_block_size = block_size;
-    ring_ctx.req.tp_frame_size = frame_size;
-    // Depth of the buffer. 64 blocks (~256 KB) filled within tens of
-    // milliseconds on a busy link; 512 (~2 MB) was the next step. Now
-    // 8192 blocks x 4 KB = 32 MB (16384 frames). The managed-mode summary
-    // scans the flow table once per second (~0.5 ms for 64k flows), and the
-    // ring has to absorb the packets that arrive during that pause.
-    ring_ctx.req.tp_block_nr   = 8192;
-    
-    // Calculate frame count: (BlockSize * BlockCount) / FrameSize
-    ring_ctx.req.tp_frame_nr = (ring_ctx.req.tp_block_size * ring_ctx.req.tp_block_nr) / ring_ctx.req.tp_frame_size;
-
-    // 3. Request the Ring from Kernel
-    if (setsockopt(sock_fd, SOL_PACKET, PACKET_RX_RING, &ring_ctx.req, sizeof(ring_ctx.req)) < 0) {
-        perror("[ERROR] setsockopt PACKET_RX_RING failed");
+    memset(&w->req, 0, sizeof(w->req));
+    w->req.tp_block_size = BLOCK_SIZE;
+    w->req.tp_block_nr = (unsigned)(ring_bytes / BLOCK_SIZE);
+    w->req.tp_frame_size = 2048;   // V3: only used for the kernel's sanity checks
+    w->req.tp_frame_nr = (w->req.tp_block_size * w->req.tp_block_nr) / w->req.tp_frame_size;
+    w->req.tp_retire_blk_tov = BLOCK_TIMEOUT;
+    w->req.tp_feature_req_word = 0;
+    if (setsockopt(w->fd, SOL_PACKET, PACKET_RX_RING, &w->req, sizeof(w->req)) < 0) {
+        perror("[ERROR] setsockopt PACKET_RX_RING");
         return -1;
     }
-
-    // 4. Map Memory (The "Zero Copy" Step)
-    ring_ctx.total_size = ring_ctx.req.tp_block_nr * ring_ctx.req.tp_block_size;
-    
-    ring_ctx.buffer_start = mmap(NULL, ring_ctx.total_size, 
-                                 PROT_READ | PROT_WRITE, MAP_SHARED, sock_fd, 0);
-
-    if (ring_ctx.buffer_start == MAP_FAILED) {
-        perror("[ERROR] mmap failed");
+    w->map_len = (size_t)w->req.tp_block_size * w->req.tp_block_nr;
+    // The ring pages are kernel memory and never swapped; no MAP_LOCKED needed.
+    w->map = mmap(NULL, w->map_len, PROT_READ | PROT_WRITE, MAP_SHARED, w->fd, 0);
+    if (w->map == MAP_FAILED) {
+        perror("[ERROR] mmap ring");
+        w->map = NULL;
         return -1;
     }
-
-    log_message("[INFO] Zero-Copy Ring Initialized. Frames: %d, Total Memory: %lu bytes\n", 
-                ring_ctx.req.tp_frame_nr, ring_ctx.total_size);
-    
     return 0;
 }
 
-// Once per second (time check every 256 packets or on an idle poll): read the
-// kernel's ring counters and emit the managed-mode summary. PACKET_STATISTICS
-// resets on read, so each report gets the counts for its own interval.
-static void maybe_report(int sock_fd) {
-    if (!netstats_report_due()) return;
-    struct tpacket_stats st;
-    socklen_t len = sizeof(st);
-    memset(&st, 0, sizeof(st));
-    if (getsockopt(sock_fd, SOL_PACKET, PACKET_STATISTICS, &st, &len) != 0) {
-        memset(&st, 0, sizeof(st));
-    }
-    netstats_report(st.tp_packets, st.tp_drops);
-}
-
-void start_zero_copy_capture(int sock_fd) {
-    unsigned int frame_idx = 0;
-    unsigned int since_check = 0;
-    struct tpacket2_hdr *header;
-    struct pollfd pfd;
-
-    // Throttle the LOSING warning: kernel sets it on every frame after loss
-    // begins, so a naive log floods the queue.
-    unsigned long pending_drops = 0;
-    time_t last_drop_log = 0;
-
-    // Setup polling
-    pfd.fd = sock_fd;
-    pfd.events = POLLIN;
-
-    log_message("[INFO] Starting High-Performance Capture Loop...\n");
+static void* worker_main(void* arg) {
+    Worker* w = arg;
+    unsigned blk = 0;
+    struct pollfd pfd = {.fd = w->fd, .events = POLLIN | POLLERR};
 
     while (keep_running) {
-        // Compute pointer to the current frame header
-        header = (struct tpacket2_hdr *)(ring_ctx.buffer_start + (frame_idx * ring_ctx.req.tp_frame_size));
+        struct tpacket_block_desc* bd =
+            (struct tpacket_block_desc*)(w->map + (size_t)blk * w->req.tp_block_size);
 
-        // --- POLLING: Wait for the Kernel to give us data ---
-        // Check Status Bit: If TP_STATUS_USER (1) is NOT set, the frame belongs to Kernel.
-        // Acquire load: the kernel fills the frame, then sets TP_STATUS_USER.
-        // Without acquire ordering the CPU/compiler may read packet bytes
-        // that were loaded before the status flip (stale data). x86 TSO hides
-        // this in practice; ARM does not. Same rule as any producer/consumer ring.
-        uint32_t status = __atomic_load_n(&header->tp_status, __ATOMIC_ACQUIRE);
+        // Acquire: the kernel fills the block, then sets TP_STATUS_USER. All
+        // reads of the packets must happen after we observe that flag.
+        const uint32_t status = __atomic_load_n(&bd->hdr.bh1.block_status, __ATOMIC_ACQUIRE);
         if ((status & TP_STATUS_USER) == 0) {
-            // No data ready. Sleep efficiently.
-            int ret = poll(&pfd, 1, 100); // 100ms timeout
-            if (ret < 0) {
-                if (errno == EINTR) continue; // Interrupted by signal (Ctrl+C)
-                break; // Real error
-            }
-            maybe_report(sock_fd); // keep summaries flowing on a quiet link
+            int ret = poll(&pfd, 1, POLL_MS);
+            if (ret < 0 && errno != EINTR) break;
+            netstats_worker_tick(w->ns);   // keep the sweep and clock moving when idle
             continue;
         }
 
-        // --- PROCESSING: Data is ready in User Space ---
-        
-        // Safety check for packet loss (throttled — see comment above)
-        if (status & TP_STATUS_LOSING) {
-            pending_drops++;
-            time_t now = time(NULL);
-            if (now - last_drop_log >= 1) {
-                log_message("[WARN] Ring Buffer Full - %lu frames flagged since last warn\n",
-                            pending_drops);
-                pending_drops = 0;
-                last_drop_log = now;
-            }
+        const uint32_t n = bd->hdr.bh1.num_pkts;
+        uint64_t blk_bytes = 0;
+        struct tpacket3_hdr* ph =
+            (struct tpacket3_hdr*)((uint8_t*)bd + bd->hdr.bh1.offset_to_first_pkt);
+        for (uint32_t i = 0; i < n; i++) {
+            // tp_snaplen = bytes in the block, tp_len = original size on the wire
+            process_packet(w->ns, (const unsigned char*)ph + ph->tp_mac,
+                           (int)ph->tp_snaplen, (int)ph->tp_len);
+            blk_bytes += ph->tp_len;
+            ph = (struct tpacket3_hdr*)((uint8_t*)ph + ph->tp_next_offset);
         }
-        
-        // Get pointer to the actual packet data
-        // header->tp_mac is the offset to the MAC header
-        unsigned char *packet_ptr = (unsigned char *)header + header->tp_mac;
-        
-        // Dispatch to our parser (The "Traffic Cop")
-        // tp_snaplen = bytes captured into the frame, tp_len = original size
-        process_packet(packet_ptr, header->tp_snaplen, header->tp_len);
 
-        // --- HANDSHAKE: Return Frame to Kernel ---
-        // Release store: all our reads of this frame complete before the
-        // kernel is allowed to overwrite it.
-        __atomic_store_n(&header->tp_status, TP_STATUS_KERNEL, __ATOMIC_RELEASE);
-        
-        // Advance Ring Pointer
-        frame_idx = (frame_idx + 1) % ring_ctx.req.tp_frame_nr;
+        capture_counters_add(w->cnt, n, blk_bytes);
 
-        if (++since_check == 256) {
-            since_check = 0;
-            maybe_report(sock_fd);
+        // Release: our reads of the block finish before the kernel may reuse it.
+        __atomic_store_n(&bd->hdr.bh1.block_status, TP_STATUS_KERNEL, __ATOMIC_RELEASE);
+        blk = (blk + 1) % w->req.tp_block_nr;
+
+        netstats_worker_tick(w->ns);
+    }
+    netstats_worker_flush(w->ns);   // hand the last deltas to the control thread
+    return NULL;
+}
+
+// PACKET_STATISTICS resets on read: each call returns the interval's counts.
+typedef struct {
+    Worker* ws;
+    unsigned n;
+    int managed;
+    CaptureCounters* cnt;
+} Mmap;
+
+static void read_kernel_stats(void* ctx, uint32_t* pkts, uint32_t* drops) {
+    Mmap* m = ctx;
+    *pkts = *drops = 0;
+    for (unsigned i = 0; i < m->n; i++) {
+        struct tpacket_stats_v3 st;
+        socklen_t len = sizeof(st);
+        memset(&st, 0, sizeof(st));
+        if (getsockopt(m->ws[i].fd, SOL_PACKET, PACKET_STATISTICS, &st, &len) == 0) {
+            *pkts += st.tp_packets;   // includes the dropped ones
+            *drops += st.tp_drops;
         }
     }
 }
 
-void cleanup_zero_copy_ring(void) {
-    if (ring_ctx.buffer_start) {
-        munmap(ring_ctx.buffer_start, ring_ctx.total_size);
-        ring_ctx.buffer_start = NULL;
-        log_message("[INFO] Ring Buffer Unmapped. Memory freed.\n");
+static void teardown(Worker* ws, unsigned n, const char* iface) {
+    for (unsigned i = 0; i < n; i++) {
+        if (ws[i].map) munmap(ws[i].map, ws[i].map_len);
+        if (ws[i].fd >= 0) {
+            if (i == 0) close_raw_socket(ws[i].fd, iface);   // logs + drops promisc
+            else close(ws[i].fd);                            // close drops it too
+        }
     }
 }
+
+static int start_workers(void* ctx) {
+    Mmap* m = ctx;
+    for (unsigned i = 0; i < m->n; i++) {
+        Worker* w = &m->ws[i];
+        if (pthread_create(&w->thread, NULL, worker_main, w) != 0) {
+            perror("[ERROR] pthread_create");
+            keep_running = 0;
+            return -1;
+        }
+        w->started = 1;
+        char name[16];
+        snprintf(name, sizeof(name), "capture-%u", (unsigned)(uint8_t)i);   // i < 64
+        pthread_setname_np(w->thread, name);
+    }
+    log_message("[INFO] Capture running. Summaries go to the dashboard once per second.\n");
+    return 0;
+}
+
+static void join_workers(void* ctx) {
+    Mmap* m = ctx;
+    for (unsigned i = 0; i < m->n; i++)
+        if (m->ws[i].started) pthread_join(m->ws[i].thread, NULL);
+}
+
+static int mmap_v3_run(const CaptureConfig* cfg, CaptureResult* out) {
+    unsigned n_workers = cfg->n_workers;
+    const int managed = cfg->managed;
+    const char* iface = cfg->iface;
+    if (!managed) n_workers = 1;   // the WiFi tracker is single-threaded
+    if (n_workers == 0) n_workers = 1;
+
+    Worker* ws = calloc(n_workers, sizeof(Worker));
+    CaptureCounters* cnt = aligned_alloc(64, sizeof(CaptureCounters) * n_workers);
+    if (!ws || !cnt) { free(ws); free(cnt); return -1; }
+    memset(cnt, 0, sizeof(CaptureCounters) * n_workers);
+    for (unsigned i = 0; i < n_workers; i++) ws[i].fd = -1;
+
+    size_t ring_bytes = CAPTURE_RING_TOTAL_BYTES / n_workers;
+    if (ring_bytes < (8u << 20)) ring_bytes = 8u << 20;
+    const int group = capture_fanout_group();
+
+    // Setup order per socket: bind, ring, mmap, then join the fanout group, so
+    // the kernel never steers packets to a socket that has no ring yet.
+    for (unsigned i = 0; i < n_workers; i++) {
+        Worker* w = &ws[i];
+        w->id = i;
+        w->cnt = &cnt[i];
+        w->ns = managed ? netstats_worker(i) : NULL;
+        w->fd = create_raw_socket(iface);
+        if (w->fd < 0 || setup_ring_v3(w, ring_bytes) != 0 ||
+            (n_workers > 1 && capture_join_fanout(w->fd, group) != 0)) {
+            teardown(ws, n_workers, iface);
+            free(ws);
+            free(cnt);
+            return -1;
+        }
+    }
+    log_message("[INFO] Capture: %u worker(s), TPACKET_V3, %u x %u KB blocks per worker (%zu MB)%s\n",
+                n_workers, ws[0].req.tp_block_nr, BLOCK_SIZE >> 10, ring_bytes >> 20,
+                n_workers > 1 ? ", PACKET_FANOUT_HASH" : "");
+
+    Mmap m = {ws, n_workers, managed, cnt};
+    CaptureConfig c = *cfg;
+    c.n_workers = n_workers;
+    CaptureHooks h = {.ctx = &m, .start = start_workers, .kernel_stats = read_kernel_stats,
+                      .join = join_workers, .counters = cnt, .n_counters = n_workers};
+    int rc = capture_control_run(&c, &h, out);
+
+    teardown(ws, n_workers, iface);
+    free(ws);
+    free(cnt);
+    return rc;
+}
+
+const CaptureBackend capture_backend_mmap_v3 = {
+    "mmap_v3", "AF_PACKET TPACKET_V3 block ring + PACKET_FANOUT_HASH (zero-copy, default)", 1, mmap_v3_run};

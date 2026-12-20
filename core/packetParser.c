@@ -20,7 +20,7 @@ void set_monitor_mode(int enabled) {
     g_is_monitor_mode = enabled;
 }
 
-void process_packet(const unsigned char* buffer, int caplen, int wire_len) {
+void process_packet(NsWorker* w, const unsigned char* buffer, int caplen, int wire_len) {
     PacketMetadata meta;
     memset(&meta, 0, sizeof(PacketMetadata));
     // Report the real on-the-wire size: caplen is capped by the ring frame
@@ -63,7 +63,7 @@ void process_packet(const unsigned char* buffer, int caplen, int wire_len) {
     // the C-side aggregates; only a capped, evenly spread sample is sent
     // to the dashboard for the live stream. Statistics travel in the
     // once-per-second net_summary instead of one JSON per packet.
-    if (netstats_observe(&meta)) {
+    if (netstats_observe(w, &meta)) {
         log_packet(&meta);
     }
 }

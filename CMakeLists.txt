@@ -25,6 +25,9 @@ set(CORE_SOURCES
     core/managedMode.c
     core/monitorMode.c
     core/mmapSniffer.c
+    core/captureBackend.c
+    core/recvBackend.c
+    core/pcapBackend.c
     layers/ethernetLayer.c
     layers/networkLayer.c
     layers/transportLayer.c
@@ -52,6 +55,7 @@ target_include_directories(sniffer_core PUBLIC
 add_executable(${PROJECT_NAME} main.c)
 target_link_libraries(${PROJECT_NAME} PRIVATE sniffer_core)
 
+# >>> tests
 # --- Tests (no root needed) ---
 # Built from the same sources with AddressSanitizer + UBSan, so any read past
 # the captured length in a parser fails the test instead of passing silently.
@@ -81,7 +85,65 @@ if(SNIFFER_BUILD_TESTS)
     target_link_options(test_dashboard_sender PRIVATE -fsanitize=address,undefined)
     target_link_libraries(test_dashboard_sender PRIVATE Threads::Threads)
     add_test(NAME dashboard_sender COMMAND test_dashboard_sender)
+
+    # ThreadSanitizer (cannot be combined with ASan): data races between the
+    # capture workers and the control thread fail this test.
+    add_executable(test_concurrency tests/test_concurrency.c ${CORE_SOURCES})
+    target_include_directories(test_concurrency PRIVATE
+        $<TARGET_PROPERTY:sniffer_core,INTERFACE_INCLUDE_DIRECTORIES>)
+    target_compile_options(test_concurrency PRIVATE -fsanitize=thread -O1 -g)
+    target_link_options(test_concurrency PRIVATE -fsanitize=thread)
+    target_link_libraries(test_concurrency PRIVATE Threads::Threads)
+    # setarch -R: TSan's shadow memory needs the classic address layout; recent
+    # kernels randomize mmap bases more than it supports ("unexpected memory mapping").
+    find_program(SETARCH setarch)
+    if(SETARCH)
+        add_test(NAME concurrency COMMAND ${SETARCH} ${CMAKE_SYSTEM_PROCESSOR} -R $<TARGET_FILE:test_concurrency>)
+    else()
+        add_test(NAME concurrency COMMAND test_concurrency)
+    endif()
+    set_tests_properties(concurrency PROPERTIES ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1")
+    # --- capture-backend / benchmark-harness tests (owned by `testing`) ---
+    # built from the sources with ASan/UBSan so the pcap parser's bounds checks are verified
+    if("core/captureBackend.c" IN_LIST CORE_SOURCES)
+        add_executable(test_pcap_backend tests/test_pcap_backend.c ${CORE_SOURCES})
+        target_include_directories(test_pcap_backend PRIVATE
+            $<TARGET_PROPERTY:sniffer_core,INTERFACE_INCLUDE_DIRECTORIES>)
+        target_compile_options(test_pcap_backend PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+        target_link_options(test_pcap_backend PRIVATE -fsanitize=address,undefined)
+        target_link_libraries(test_pcap_backend PRIVATE Threads::Threads)
+        add_test(NAME pcap_backend COMMAND test_pcap_backend)
+
+        # white-box: includes core/pcapBackend.c itself, so build without it from the list
+        set(CORE_SOURCES_NO_PCAP ${CORE_SOURCES})
+        list(REMOVE_ITEM CORE_SOURCES_NO_PCAP core/pcapBackend.c)
+        add_executable(test_pcap_hash tests/test_pcap_hash.c ${CORE_SOURCES_NO_PCAP})
+        target_include_directories(test_pcap_hash PRIVATE
+            $<TARGET_PROPERTY:sniffer_core,INTERFACE_INCLUDE_DIRECTORIES>)
+        target_compile_options(test_pcap_hash PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+        target_link_options(test_pcap_hash PRIVATE -fsanitize=address,undefined)
+        target_link_libraries(test_pcap_hash PRIVATE Threads::Threads)
+        add_test(NAME pcap_hash COMMAND test_pcap_hash)
+    endif()
+
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_FOUND)
+        set(WEB_VENV_PY ${CMAKE_CURRENT_SOURCE_DIR}/python/web/.venv/bin/python)
+        if(NOT EXISTS ${WEB_VENV_PY})
+            set(WEB_VENV_PY ${Python3_EXECUTABLE})
+        endif()
+        foreach(t gen_pcap schema)
+            add_test(NAME py_${t} COMMAND ${Python3_EXECUTABLE} -W ignore ${CMAKE_CURRENT_SOURCE_DIR}/tests/python/test_${t}.py)
+        endforeach()
+        add_test(NAME py_ui_api COMMAND ${WEB_VENV_PY} -W ignore ${CMAKE_CURRENT_SOURCE_DIR}/tests/python/test_ui_api.py)
+        add_test(NAME py_cli COMMAND ${Python3_EXECUTABLE} -W ignore ${CMAKE_CURRENT_SOURCE_DIR}/tests/python/test_cli.py)
+        set_tests_properties(py_cli PROPERTIES ENVIRONMENT "SNIFFER_BIN=$<TARGET_FILE:${PROJECT_NAME}>")
+        add_test(NAME py_run_bench COMMAND ${Python3_EXECUTABLE} -W ignore ${CMAKE_CURRENT_SOURCE_DIR}/tests/python/test_run_bench.py)
+        set_tests_properties(py_run_bench PROPERTIES ENVIRONMENT "BUILD_DIR=${CMAKE_BINARY_DIR}" TIMEOUT 120)
+        set_tests_properties(py_ui_api PROPERTIES TIMEOUT 60)
+    endif()
 endif()
+# <<< tests
 
 # Build type configuration
 if(NOT CMAKE_BUILD_TYPE)

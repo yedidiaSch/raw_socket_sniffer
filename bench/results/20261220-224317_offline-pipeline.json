@@ -1,0 +1,366 @@
+{
+ "schema": "sniffer-bench-results/1",
+ "created": "2026-12-20T22:43:17",
+ "label": "full matrix, median of 3, quiet machine",
+ "mode": "offline-pipeline",
+ "git_sha": "38f842e",
+ "git_dirty": false,
+ "host": {
+  "cpu": "13th Gen Intel(R) Core(TM) i5-13420H",
+  "threads": 12,
+  "kernel": "7.0.0-44-generic",
+  "l3": "12 MiB",
+  "arch": "x86_64",
+  "governor": "powersave"
+ },
+ "runs": [
+  {
+   "backend": "pipeline",
+   "workers": 1,
+   "pkt_size": "64",
+   "flows": 1024,
+   "metrics": {
+    "pps": 33215200.000000004,
+    "mpps_per_core": 33.8872,
+    "ns_per_pkt": 29.51,
+    "gbps": 17.0061824,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": null,
+    "delta_drops": 0,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "flows_per_worker": 1024,
+    "pkts_per_worker": 20000000,
+    "worst_tick_us": 10.3,
+    "full_pass_us": 371.8,
+    "repeat": 3,
+    "pps_min_max": [
+     33162399.999999996,
+     33223700.0
+    ]
+   }
+  },
+  {
+   "backend": "pipeline",
+   "workers": 2,
+   "pkt_size": "64",
+   "flows": 2048,
+   "metrics": {
+    "pps": 66338300.00000001,
+    "mpps_per_core": 33.7092,
+    "ns_per_pkt": 29.67,
+    "gbps": 33.9652096,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": null,
+    "delta_drops": 0,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "flows_per_worker": 1024,
+    "pkts_per_worker": 20000000,
+    "worst_tick_us": 12.7,
+    "full_pass_us": 383.6,
+    "repeat": 3,
+    "pps_min_max": [
+     66304300.0,
+     66383100.0
+    ]
+   }
+  },
+  {
+   "backend": "pipeline",
+   "workers": 4,
+   "pkt_size": "64",
+   "flows": 4096,
+   "metrics": {
+    "pps": 122056300.0,
+    "mpps_per_core": 33.5987,
+    "ns_per_pkt": 29.76,
+    "gbps": 62.4928256,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": null,
+    "delta_drops": 0,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "flows_per_worker": 1024,
+    "pkts_per_worker": 20000000,
+    "worst_tick_us": 14.4,
+    "full_pass_us": 370.1,
+    "repeat": 3,
+    "pps_min_max": [
+     121943100.0,
+     132195799.99999999
+    ]
+   }
+  },
+  {
+   "backend": "pipeline",
+   "workers": 1,
+   "pkt_size": "64",
+   "flows": 65536,
+   "metrics": {
+    "pps": 15751600.0,
+    "mpps_per_core": 16.0892,
+    "ns_per_pkt": 62.15,
+    "gbps": 8.0648192,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": null,
+    "delta_drops": 0,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "flows_per_worker": 65536,
+    "pkts_per_worker": 20000000,
+    "worst_tick_us": 192.3,
+    "full_pass_us": 2325.5,
+    "repeat": 3,
+    "pps_min_max": [
+     15724100.0,
+     15773500.0
+    ]
+   }
+  },
+  {
+   "backend": "pipeline",
+   "workers": 2,
+   "pkt_size": "64",
+   "flows": 131072,
+   "metrics": {
+    "pps": 21175500.0,
+    "mpps_per_core": 10.7664,
+    "ns_per_pkt": 92.88,
+    "gbps": 10.841856,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": null,
+    "delta_drops": 0,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "flows_per_worker": 65536,
+    "pkts_per_worker": 20000000,
+    "worst_tick_us": 126.0,
+    "full_pass_us": 2373.2,
+    "repeat": 3,
+    "pps_min_max": [
+     20630200.0,
+     21182600.0
+    ]
+   }
+  },
+  {
+   "backend": "pipeline",
+   "workers": 4,
+   "pkt_size": "64",
+   "flows": 262144,
+   "metrics": {
+    "pps": 28835300.0,
+    "mpps_per_core": 7.3671,
+    "ns_per_pkt": 135.74,
+    "gbps": 14.7636736,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": null,
+    "delta_drops": 0,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "flows_per_worker": 65536,
+    "pkts_per_worker": 20000000,
+    "worst_tick_us": 246.8,
+    "full_pass_us": 2736.6,
+    "repeat": 3,
+    "pps_min_max": [
+     28781800.0,
+     29112800.0
+    ]
+   }
+  },
+  {
+   "backend": "pipeline",
+   "workers": 1,
+   "pkt_size": "64",
+   "flows": 262144,
+   "metrics": {
+    "pps": 7299200.0,
+    "mpps_per_core": 7.3345,
+    "ns_per_pkt": 136.34,
+    "gbps": 3.7371904,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": null,
+    "delta_drops": 0,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "flows_per_worker": 262144,
+    "pkts_per_worker": 20000000,
+    "worst_tick_us": 203.4,
+    "full_pass_us": 9055.0,
+    "repeat": 3,
+    "pps_min_max": [
+     7297600.0,
+     7304400.0
+    ]
+   }
+  },
+  {
+   "backend": "pipeline",
+   "workers": 2,
+   "pkt_size": "64",
+   "flows": 524288,
+   "metrics": {
+    "pps": 12684500.0,
+    "mpps_per_core": 6.4285,
+    "ns_per_pkt": 155.56,
+    "gbps": 6.494464,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": null,
+    "delta_drops": 0,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "flows_per_worker": 262144,
+    "pkts_per_worker": 20000000,
+    "worst_tick_us": 172.0,
+    "full_pass_us": 8981.7,
+    "repeat": 3,
+    "pps_min_max": [
+     12648500.0,
+     12755800.0
+    ]
+   }
+  },
+  {
+   "backend": "pipeline",
+   "workers": 4,
+   "pkt_size": "64",
+   "flows": 1048576,
+   "metrics": {
+    "pps": 21375900.0,
+    "mpps_per_core": 5.4709,
+    "ns_per_pkt": 182.79,
+    "gbps": 10.9444608,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": null,
+    "delta_drops": 0,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "flows_per_worker": 262144,
+    "pkts_per_worker": 20000000,
+    "worst_tick_us": 229.7,
+    "full_pass_us": 6375.7,
+    "repeat": 3,
+    "pps_min_max": [
+     21370600.0,
+     21439300.0
+    ]
+   }
+  },
+  {
+   "backend": "pipeline",
+   "workers": 1,
+   "pkt_size": "64",
+   "flows": 1048576,
+   "metrics": {
+    "pps": 5463000.0,
+    "mpps_per_core": 5.5089,
+    "ns_per_pkt": 181.52,
+    "gbps": 2.797056,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": null,
+    "delta_drops": 0,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "flows_per_worker": 1048576,
+    "pkts_per_worker": 20000000,
+    "worst_tick_us": 232.1,
+    "full_pass_us": 26900.4,
+    "repeat": 3,
+    "pps_min_max": [
+     5443300.0,
+     5500600.0
+    ]
+   }
+  },
+  {
+   "backend": "pipeline",
+   "workers": 2,
+   "pkt_size": "64",
+   "flows": 2097152,
+   "metrics": {
+    "pps": 9346100.0,
+    "mpps_per_core": 4.9478,
+    "ns_per_pkt": 202.11,
+    "gbps": 4.7852032,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": null,
+    "delta_drops": 0,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "flows_per_worker": 1048576,
+    "pkts_per_worker": 20000000,
+    "worst_tick_us": 267.0,
+    "full_pass_us": 23397.2,
+    "repeat": 3,
+    "pps_min_max": [
+     9152500.0,
+     9352700.0
+    ]
+   }
+  },
+  {
+   "backend": "pipeline",
+   "workers": 4,
+   "pkt_size": "64",
+   "flows": 4194304,
+   "metrics": {
+    "pps": 16284800.0,
+    "mpps_per_core": 4.2499,
+    "ns_per_pkt": 235.3,
+    "gbps": 8.3378176,
+    "cycles_per_pkt": null,
+    "drop_pct": 0.0,
+    "kernel_drops": null,
+    "delta_drops": 0,
+    "lossless_max_pps": null,
+    "latency_us": null
+   },
+   "params": {
+    "flows_per_worker": 1048576,
+    "pkts_per_worker": 20000000,
+    "worst_tick_us": 215.7,
+    "full_pass_us": 35378.8,
+    "repeat": 3,
+    "pps_min_max": [
+     14655600.0,
+     16393699.999999998
+    ]
+   }
+  }
+ ]
+}

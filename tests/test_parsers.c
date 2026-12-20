@@ -96,7 +96,7 @@ static void test_process_packet_wire_len(void) {
     unsigned char pkt[64];
     int caplen = build_ipv4_tcp(pkt, 5);
     set_monitor_mode(0);
-    process_packet(pkt, caplen, 9000);
+    process_packet(NULL, pkt, caplen, 9000);
     CHECK(1);
 }
 

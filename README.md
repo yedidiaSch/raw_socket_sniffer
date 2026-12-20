@@ -9,13 +9,13 @@ A Linux packet analyzer with a zero-copy capture engine written in C. It parses 
 ## Features
 
 ### Capture engine (C)
-- **Zero-copy capture:** `PACKET_MMAP` RX ring (`TPACKET_V2`) shared with the kernel. Frames are handed back and forth with acquire/release ordering on `tp_status`.
+- **Multi-core zero-copy capture:** N worker threads, each with its own `TPACKET_V3` block ring, joined in a `PACKET_FANOUT_HASH` group so the kernel splits traffic by flow. Blocks are handed back and forth with acquire/release ordering on the block status.
 - **Crash-safe promiscuous mode:** enabled as a socket membership (`PACKET_MR_PROMISC`), so the kernel reverts it even if the process is killed.
 - **Bounded, allocation-free logging:** a pre-allocated node pool feeds a logger thread that ships JSON datagrams to the dashboard over a Unix socket (UDP optional, for a remote dashboard).
 
 ### Managed mode (Ethernet)
 - Full L2 to L4 parsing: Ethernet II, IPv4 (IHL validated), IPv6, TCP flags, UDP, ICMP/ICMPv6.
-- **Data/control split:** every packet updates a C flow table (open addressing, 64-byte entries, no allocation on the hot path). The dashboard receives a once-per-second `net_summary` (rates, protocol mix, top talkers, top flows, kernel and flow-table drops) plus a capped packet sample, not one JSON per packet. About 32 ns per packet on the capture thread, see [docs/NDR_PLAN.md](docs/NDR_PLAN.md#results).
+- **Data/control split:** every packet updates its worker's own flow table (open addressing, 64-byte entries, no allocation or locks on the hot path). Workers pass flow deltas to a control thread over lock-free SPSC rings; the control thread merges them and sends a once-per-second `net_summary` (rates, protocol mix, top talkers, top flows, drop counters) plus a capped packet sample. About 32 ns per packet per thread, ~105 Mpps with 4 threads in the offline benchmark, see [docs/NDR_PLAN.md](docs/NDR_PLAN.md#results).
 - Parsers only read the captured bytes and never dereference misaligned headers. Bandwidth statistics use the real on-the-wire length.
 
 ### Monitor mode (802.11)
@@ -31,14 +31,23 @@ A Linux packet analyzer with a zero-copy capture engine written in C. It parses 
 ## Quick start
 
 ```bash
-sudo apt install build-essential cmake aircrack-ng python3-venv
-./build_and_run.sh          # builds, picks interface/mode, launches the dashboard
+sudo apt install build-essential cmake python3-venv
+./run.sh                    # builds, starts sniffer + web dashboard, opens the browser; Ctrl+C stops both
 ```
+
+`run.sh` picks the interface of the default route and a free port from 8080. Options:
+```bash
+./run.sh wlp2s0                 # a specific interface
+./run.sh wlp2s0 --workers 2     # anything after the interface goes to the sniffer
+./run.sh --tui                  # terminal dashboard instead of the browser
+./run.sh --port 8090 --no-browser
+```
+WiFi monitor mode (airmon-ng, channel hopping, drops the connection while running): `./build_and_run.sh`.
 
 Manual:
 ```bash
 cmake -S . -B build && cmake --build build
-sudo ./build/Sniffer <interface>                    # managed or monitor (auto-detected)
+sudo ./build/Sniffer <interface> [--workers N]      # managed or monitor (auto-detected)
 python/web/.venv/bin/python python/web/server.py    # http://127.0.0.1:8080
 ```
 
@@ -50,7 +59,7 @@ sudo ./build/Sniffer <interface> --dashboard udp:<dashboard-ip>:5005
 
 ## Tests and benchmark
 
-Offline tests for the parsers and the flow table (including randomized expiry against a reference model). No root needed; built with AddressSanitizer and UBSan:
+Offline tests: parsers, flow table and sweep (randomized against reference models), dashboard socket (ASan/UBSan), and workers + control thread running concurrently (ThreadSanitizer). No root needed:
 ```bash
 cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure
 ```
@@ -58,8 +67,29 @@ cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on
 Hot-path benchmark (synthetic packets through the real processing path):
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
-./build/bench_pipeline 20000000 4096      # packets, distinct flows
+./build/bench_pipeline 20000000 4096 --workers 4   # packets and flows per worker
 ```
+
+### Comparing capture methods
+
+Every capture method is a pluggable backend behind one interface (`core/captureBackend.h`) and runs the same processing loop:
+
+| Backend | What it measures | Root |
+|---|---|---|
+| `mmap_v3` (default) | TPACKET_V3 block rings + PACKET_FANOUT | yes |
+| `recvfrom` | baseline: one syscall and one copy per packet | yes |
+| `recvmmsg` | baseline: batches of 64 packets per syscall | yes |
+| `pcap` | replays a capture file from memory (mmap): analysis capacity, no kernel | no |
+
+```bash
+./build/Sniffer --list-backends
+python3 bench/gen_pcap.py --packets 2000000 --flows 65536 --size imix --dist zipf --out bench/data/t.pcap
+./build/Sniffer --backend pcap --pcap bench/data/t.pcap --workers 4 --loops 10 --stats-json /tmp/run.json
+python3 bench/run_bench.py --mode offline-pipeline      # flows/worker 1K..1M x workers 1,2,4
+python3 bench/run_bench.py --mode offline-pcap --quick  # packet sizes x flow counts from synthetic pcaps
+sudo python3 bench/run_bench.py --mode live-veth --quick  # netns + veth + kernel pktgen, lossless max rate
+```
+Results land in `bench/results/*.json` (one schema, validated by `bench/schema.py`) and are charted on the dashboard's **Benchmarks** page (`/bench`): throughput by backend and workers, ns/packet against flow count (the memory wall), and worker scaling. Method and caveats: [docs/BENCHMARK.md](docs/BENCHMARK.md).
 
 ## Project structure
 
@@ -68,7 +98,10 @@ Sniffer/
 ├── main.c                  # Entry point: signals, mode detection, lifecycle
 ├── socket/rawSocket.c      # AF_PACKET socket, bind, promiscuous membership
 ├── core/
-│   ├── mmapSniffer.c       # Zero-copy RX ring + capture loop
+│   ├── captureBackend.c    # Backend registry + shared control loop
+│   ├── mmapSniffer.c       # Backend mmap_v3: TPACKET_V3 rings, fanout workers
+│   ├── recvBackend.c       # Baselines: recvfrom / recvmmsg
+│   ├── pcapBackend.c       # Offline replay of pcap files (no root)
 │   ├── packetParser.c      # Dispatch: managed vs monitor
 │   ├── managedMode.c       # Ethernet → IP → L4
 │   └── monitorMode.c       # Radiotap + 802.11 + EAPOL
@@ -77,12 +110,12 @@ Sniffer/
 │   ├── deviceTracker.c     # WiFi inventory + security findings
 │   ├── flowTable.c         # Allocation-free open-addressing flow table
 │   └── netStats.c          # Managed-mode aggregation, sampling, 1 Hz summary
-├── common/                 # Logger thread, dashboard sender (Unix/UDP), shared types
+├── common/                 # Logger thread, dashboard sender (Unix/UDP), SPSC ring, shared types
 ├── python/
 │   ├── app.py …            # Terminal dashboard (rich)
 │   └── web/                # Web dashboard + simulator
-├── tests/                  # Sanitized offline tests (parsers, flow table)
-├── bench/bench_pipeline.c  # Hot-path benchmark
+├── tests/                  # C tests (ASan/UBSan/TSan) + Python tests (tests/python)
+├── bench/                  # Hot-path bench, pcap generator, runner, netns/pktgen scripts, results
 └── docs/                   # Bug/perf review log, design document (PDF)
 ```
 

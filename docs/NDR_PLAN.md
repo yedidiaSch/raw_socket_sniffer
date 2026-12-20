@@ -14,9 +14,10 @@ Each phase starts with a measurement and ends with a before/after number.
 - [x] Flow table in C: 5-tuple hash, binary IPs (no `inet_ntop` per packet), idle timeout (`analysis/flowTable.c`)
 - [x] Dashboard gets **per-second summaries** (top flows/talkers, protocol mix) plus a sampled packet log, not one JSON per packet (old P5) (`analysis/netStats.c`)
 - [x] `-O3` + LTO; optional `-march=native` (hardware CRC32 hash)
-- [ ] Lock-free SPSC ring between capture and analysis threads (the mutex now runs only for the 50 sampled packets/s, so this is low priority)
-- [ ] `TPACKET_V3` block-based RX (old P4)
-- [ ] `PACKET_FANOUT_HASH` across N capture threads, flow-consistent
+- [x] `TPACKET_V3` block-based RX (old P4) (`core/mmapSniffer.c`)
+- [x] `PACKET_FANOUT_HASH` across N capture threads, flow-consistent; one flow table per thread
+- [x] Control thread: summary, top-N, JSON and sending moved off the capture threads; flow deltas cross over a lock-free SPSC ring (`common/spscRing.h`)
+- [x] Incremental, time-paced table sweep (deltas + expiry) instead of a once-per-second full scan
 
 ## Phase C: AF_XDP + XDP
 - [ ] AF_XDP capture backend next to PACKET_MMAP
@@ -58,7 +59,38 @@ Measured with `bench/bench_pipeline` (offline, no root). Synthetic 64-byte IPv4/
 
 What the summary contains: rate (pps/Mbps), totals, active flows, flows not tracked because the table was full, kernel ring drops (`PACKET_STATISTICS`), protocol mix, top 10 talkers and top 10 flows for the last second.
 
-Known limit: the report scans the whole flow table on the capture thread once per second (~0.5 ms at 64k slots). The RX ring was raised to 32 MB to absorb that pause. With fanout (Phase B, last item), each thread will own its own table and a separate thread will merge them.
+Known limit (fixed in the next step, below): the report scanned the whole flow table on the capture thread once per second.
+
+### Phase B, part 2: multi-core engine (2026-12-20)
+```
+ NIC ─► kernel ─► PACKET_FANOUT_HASH (symmetric flow hash)
+                    ├─► socket 0 ─► TPACKET_V3 ring ─► worker 0 ─► flow table 0 ─┐
+                    ├─► socket 1 ─► TPACKET_V3 ring ─► worker 1 ─► flow table 1 ─┤ flow deltas
+                    └─► ...                                                      │ (SPSC rings)
+                                                                                 ▼
+                     sampled packets (≤50/s) ─► logger thread      control thread: merge, top-N,
+                                                      │            JSON, kernel stats, 1 Hz
+                                                      └──────► Unix socket ◄──┘ ─► dashboard
+```
+- **Single owner.** A flow table is touched only by the worker that owns it. Fanout's symmetric hash sends both directions of a connection to the same worker, so no flow is split across tables.
+- **No locks on the hot path.** Counters are cumulative and published with relaxed atomic stores (plain moves on x86); the control thread subtracts its previous snapshot. Flow deltas go through one SPSC ring per worker (release/acquire on the indices only, head and tail on separate cache lines).
+- **No once-per-second pause.** Each tick (one per ring block, or per idle poll) sweeps a slice of the table sized by elapsed time, at most 2048 slots. A flow's last delta is always sent before the flow is expired.
+- **Sizing.** Delta ring = 2× table capacity per worker (a full sweep fits even if the control thread is a second late). Merge table = 2× the workers' combined capacity (stays at most half full).
+
+Measured with `bench/bench_pipeline` (same threads as the engine, no NIC), i5-13420H (4 P-cores + 4 E-cores, 12 MB L3), 64-byte packets, no logger:
+
+| Workers | Flows per worker | ns/pkt per worker | Total Mpps | Delta drops |
+|---|---|---|---|---|
+| 1 | 4,096 | 32 | 31 | 0 |
+| 2 | 4,096 | 32 | 60 | 0 |
+| 4 | 4,096 | 35 | **~105** | 0 |
+| 1 | 65,536 | 61 | 16 | 0 |
+| 4 | 65,536 | 130–170 | 23–30 | 0 |
+
+- Small working sets scale almost linearly. With 4 × 4 MB tables (16 MB) the tables no longer fit in the 12 MB L3, so every lookup goes to DRAM and per-thread speed drops: a memory-bound workload, not a locking problem. Smaller per-worker tables, prefetching a batch of packets' buckets, or a compact key would be the next levers.
+- Worst single tick observed on a capture thread: 12–112 µs (it includes OS preemption noise), versus 340–850 µs for the whole-table pass the old loop did every second.
+- Tests: a randomized sweep test against a model (no delta lost or doubled across expiry and backward shifts), and a ThreadSanitizer test with 4 workers and a concurrent control thread (exact packet totals in both counters and flow deltas). TSan catches a plain (non-atomic) counter write; it did **not** catch a deliberately relaxed publish in the SPSC ring, so that ordering is covered by review, not by the test.
+- Not measured yet: a live multi-core run on a real NIC (needs root and a traffic source; see Phase A).
 
 ## Dashboard transport (IPC)
 Was: JSON over UDP to 127.0.0.1:5005. **Now: a Linux abstract Unix datagram socket, `unix:@sniffer-dashboard`** (done 2026-12-20). After Phase B the volume is ~1 summary plus ≤50 samples per second, so IPC speed no longer matters. What matters is behavior:

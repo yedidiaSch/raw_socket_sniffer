@@ -1,36 +1,20 @@
 /**
  * @file mmapSniffer.h
- * @brief Zero-Copy Packet Capture Engine using Linux PACKET_MMAP.
+ * @brief Multi-threaded zero-copy capture engine (TPACKET_V3 + PACKET_FANOUT).
  *
- * This module abstracts the complexity of Ring Buffers, mmap, and polling.
- * It provides a simple API to initialize and run a high-performance capture loop.
+ * N worker threads, each with its own AF_PACKET socket and its own mmap'ed
+ * block ring. The sockets join one fanout group, so the kernel spreads packets
+ * across the workers by flow hash (both directions of a connection land on the
+ * same worker). Each worker owns its statistics state; the calling thread
+ * becomes the control thread (summaries, kernel drop counters).
+ * Exposed as backend `mmap_v3` (see captureBackend.h).
  */
 
 #ifndef MMAP_SNIFFER_H
 #define MMAP_SNIFFER_H
 
-/**
- * @brief Allocates the Ring Buffer in Kernel space and maps it to User space.
- * * Performs the setsockopt(PACKET_RX_RING) and mmap() calls.
- * * @param sock_fd The raw socket file descriptor (must be already bound).
- * @return 0 on success, -1 on failure.
- */
-int setup_zero_copy_ring(int sock_fd);
-
-/**
- * @brief Starts the main capture loop (Blocking).
- * * Enters an infinite loop (until keep_running is false) that:
- * 1. Polls the socket for new data.
- * 2. Reads packets directly from the mapped memory (Zero Copy).
- * 3. Dispatches them to the packetParser module.
- * * @param sock_fd The raw socket file descriptor.
- */
-void start_zero_copy_capture(int sock_fd);
-
-/**
- * @brief Frees resources and unmaps the memory.
- */
-void cleanup_zero_copy_ring(void);
+/** Total ring memory shared out between the workers (each gets at least 8 MB). */
+#define CAPTURE_RING_TOTAL_BYTES (32u << 20)
 
 int is_interface_monitor_mode(const char* iface_name);
 
