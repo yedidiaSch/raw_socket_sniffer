@@ -47,6 +47,17 @@ typedef enum {
     DEV_CAST        // WiFi-Direct / Chromecast / screen-share
 } DeviceType;
 
+/** Counts behind the security report, for tests and benchmark records. */
+typedef struct {
+    int aps, clients;
+    int open_networks, evil_twins, hidden, karma, mac_leaks, deauth_sources;
+    unsigned deauths;      // deauth/disassoc frames seen in total
+    int deauth_flood;      // 1 if the current window reached the flood threshold
+} TrackerSummary;
+
+/** @brief Fill @p out with the current counts (same rules as the report). */
+void tracker_get_summary(TrackerSummary* out);
+
 /** @brief Reset all tables and counters. Call once at startup. */
 void tracker_init(void);
 

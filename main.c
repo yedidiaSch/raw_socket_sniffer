@@ -40,7 +40,7 @@ static void usage(const char* prog) {
 }
 
 static int write_run_record(const char* path, const char* backend, unsigned workers,
-                            const CaptureResult* r) {
+                            const CaptureResult* r, const TrackerSummary* wifi) {
     const double pps = r->elapsed_s > 0 ? (double)r->pkts / r->elapsed_s : 0;
     const double gbps = r->elapsed_s > 0 ? (double)r->bytes * 8.0 / r->elapsed_s / 1e9 : 0;
     const double nspp = r->pkts ? (r->cpu_user_s + r->cpu_sys_s) / (double)r->pkts * 1e9 : 0;
@@ -52,10 +52,20 @@ static int write_run_record(const char* path, const char* backend, unsigned work
             "{\"schema\":\"sniffer-run/1\",\"backend\":\"%s\",\"workers\":%u,\"elapsed_s\":%.6f,"
             "\"pkts\":%llu,\"bytes\":%llu,\"kernel_pkts\":%llu,\"kernel_drops\":%llu,"
             "\"delta_drops\":%llu,\"pps\":%.1f,\"gbps\":%.6f,\"cpu_user_s\":%.6f,"
-            "\"cpu_sys_s\":%.6f,\"ns_per_pkt_cpu\":%.1f}\n",
+            "\"cpu_sys_s\":%.6f,\"ns_per_pkt_cpu\":%.1f,\"link\":\"%s\"",
             backend, workers, r->elapsed_s, (unsigned long long)r->pkts, (unsigned long long)r->bytes,
             (unsigned long long)r->kernel_pkts, (unsigned long long)r->kernel_drops,
-            (unsigned long long)r->delta_drops, pps, gbps, r->cpu_user_s, r->cpu_sys_s, nspp);
+            (unsigned long long)r->delta_drops, pps, gbps, r->cpu_user_s, r->cpu_sys_s, nspp,
+            wifi ? "radiotap" : "ethernet");
+    // Monitor mode: what the WiFi tracker concluded, so a replay can be checked against ground truth.
+    if (wifi)
+        fprintf(f, ",\"wifi\":{\"aps\":%d,\"clients\":%d,\"open_networks\":%d,\"evil_twins\":%d,"
+                   "\"hidden\":%d,\"karma\":%d,\"mac_leaks\":%d,\"deauth_sources\":%d,"
+                   "\"deauths\":%u,\"deauth_flood\":%s}",
+                wifi->aps, wifi->clients, wifi->open_networks, wifi->evil_twins, wifi->hidden,
+                wifi->karma, wifi->mac_leaks, wifi->deauth_sources, wifi->deauths,
+                wifi->deauth_flood ? "true" : "false");
+    fprintf(f, "}\n");
     if (fclose(f) != 0 || rename(tmp, path) != 0) { perror("[ERROR] --stats-json"); return -1; }
     return 0;
 }
@@ -154,9 +164,21 @@ int main(int argc, char** argv) {
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
-    // Detect monitor mode using Kernel IOCTL (Robust). Only the ring engine
-    // supports it; the pcap backend replays Ethernet files.
-    int is_monitor = (!is_pcap && interface) ? is_interface_monitor_mode(interface) : 0;
+    // Monitor mode: live, ask the kernel whether the interface delivers
+    // radiotap; pcap, the file's link type decides (127 = radiotap 802.11).
+    // Only the ring engine and the pcap replay support it.
+    int is_monitor = 0;
+    if (is_pcap) {
+        const int lt = pcap_file_linktype(pcap_path);
+        if (lt < 0) {
+            fprintf(stderr, "[ERROR] %s is not a readable pcap file\n", pcap_path);
+            cleanup_logger();
+            return 1;
+        }
+        is_monitor = lt == PCAP_LINKTYPE_RADIOTAP;
+    } else if (interface) {
+        is_monitor = is_interface_monitor_mode(interface);
+    }
     set_monitor_mode(is_monitor);
 
     // Stateful WiFi device inventory + security analysis (monitor mode).
@@ -192,12 +214,15 @@ int main(int argc, char** argv) {
 
     // Final security report (capture threads have exited, so no concurrency).
     // Logger is still running here so the summary line is delivered.
+    TrackerSummary wifi;
     if (rc == 0 && is_monitor) {
         tracker_final_report();
+        tracker_get_summary(&wifi);
     }
 
     // The run record is written on a clean stop, which includes Ctrl+C.
-    if (rc == 0 && stats_json && write_run_record(stats_json, backend->name, (unsigned)workers, &res) != 0)
+    if (rc == 0 && stats_json &&
+        write_run_record(stats_json, backend->name, (unsigned)workers, &res, is_monitor ? &wifi : NULL) != 0)
         rc = -1;
 
     netstats_free();

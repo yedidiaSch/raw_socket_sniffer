@@ -95,4 +95,10 @@ extern const CaptureBackend capture_backend_recvfrom;
 extern const CaptureBackend capture_backend_recvmmsg;
 extern const CaptureBackend capture_backend_pcap;
 
+#define PCAP_LINKTYPE_ETHERNET 1
+#define PCAP_LINKTYPE_RADIOTAP 127   // 802.11 frames with a radiotap header (monitor-mode captures)
+
+/** Link type of a pcap file (1 Ethernet, 127 radiotap, ...), or -1 if it is not a readable pcap. */
+int pcap_file_linktype(const char* path);
+
 #endif // CAPTURE_BACKEND_H

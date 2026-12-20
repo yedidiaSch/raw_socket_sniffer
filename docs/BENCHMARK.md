@@ -10,6 +10,7 @@ problems (flow-table cache misses, per-packet syscalls), so the benchmark varies
 |---|---|---|---|
 | `offline-pipeline` | `bench_pipeline`: pre-built 64 B TCP packets, N worker threads + control plane | the analysis hot path (parse, flow table, stats, delta drain) in isolation: ns/pkt, Mpps/core, scaling, worst tick | capture cost (syscalls, rings, copies), NIC, kernel, packet sizes |
 | `offline-pcap` | synthetic pcap (sizes x flows) replayed from memory by the `pcap` backend, workers pinned to a symmetric 5-tuple hash | hot path with realistic packet size mixes and flow distributions (uniform or zipf), CPU time per packet, Gbps | capture path, kernel drops, file I/O (file is loaded before the timed phase) |
+| `offline-wifi` | synthetic 802.11 capture (radiotap, linktype 127) with a known answer, replayed by the `pcap` backend through the **monitor-mode** path, 1 worker | frame parser + WiFi tracker cost per frame as the network grows (APs + clients); every run also checks the tracker's findings against the generator's ground truth (`params.tracker_matches_truth`) | the radio, channel hopping, real RF loss; one thread only (the tracker is single-threaded) |
 | `live-veth` | kernel pktgen in netns `snf-tx` -> veth -> `snf-rx`, sniffer on `vrx0` | the **full capture path** per backend (`mmap_v3` TPACKET_V3, `recvfrom`, `recvmmsg`): lossless max pps found by binary search (highest rate with 0 loss over a fixed window) | real NIC/driver/IRQ behaviour; veth is software, no DMA, no interrupt moderation |
 
 `lossless_max_pps` is the rate pktgen really **sent** at the highest lossless step, not the rate requested from it.
@@ -36,6 +37,8 @@ per packet, transfer much better. Compare result files produced on the same host
 - offline-pipeline: flows/worker {1K, 64K, 256K, 1M} x workers {1, 2, 4}; 64 B packets. Flow count per worker grows
   past L2 (and L3) so ns/pkt vs flows shows the "memory wall".
 - offline-pcap: size {64, 512, 1500, imix} x flows {1K, 64K, 1M} x workers {1, 2, 4}; `--dist zipf` for heavy-hitter traffic.
+- offline-wifi: stations (APs + clients) {64, 384, 768, 1.5K}, 500K frames x 5 loops; `pkt_size` is `"wifi"` (the
+  scenario's mix of beacons, probes, deauths and encrypted data frames).
 - live-veth: backend x workers {1,2,4} x size {64,512,1500}, flows via UDP src-port range. pktgen cannot do IMIX.
 `--quick` shrinks each matrix to ~1-2 min.
 
@@ -44,6 +47,7 @@ per packet, transfer much better. Compare result files produced on the same host
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
 python3 bench/run_bench.py --mode offline-pipeline --repeat 3 --label "laptop baseline"
 python3 bench/run_bench.py --mode offline-pcap
+python3 bench/run_bench.py --mode offline-wifi
 sudo python3 bench/run_bench.py --mode live-veth        # sets up/tears down netns itself
 ```
 Results land in `bench/results/`; every file records CPU model, threads, kernel, L3, CPU governor, git sha and a

@@ -166,6 +166,19 @@ static int parse_global_header(const uint8_t* b, size_t len, PcapFmt* fmt, uint3
     return 0;
 }
 
+int pcap_file_linktype(const char* path) {
+    uint8_t hdr[PCAP_GLOBAL_HDR];
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    ssize_t n = read(fd, hdr, sizeof(hdr));
+    close(fd);
+    if (n != (ssize_t)sizeof(hdr)) return -1;
+    PcapFmt fmt;
+    uint32_t lt;
+    if (parse_global_header(hdr, sizeof(hdr), &fmt, &lt) != 0) return -1;
+    return (int)lt;
+}
+
 static inline uint32_t rdf(const uint8_t* p, int swap) {
     uint32_t v;
     memcpy(&v, p, 4);
@@ -262,11 +275,21 @@ static int pcap_run(const CaptureConfig* cfg, CaptureResult* out) {
     PcapFmt fmt;
     uint32_t linktype;
     if (parse_global_header(file, flen, &fmt, &linktype) != 0) { munmap(file, flen); return -1; }
-    if (linktype != 1) {
-        fprintf(stderr, "[ERROR] pcap: linktype %u not supported (need 1 = Ethernet)\n", linktype);
+    // Ethernet replays the managed path; radiotap (802.11) replays the monitor
+    // path: the WiFi tracker is single-threaded, and the 5-tuple hash only
+    // understands Ethernet, so a radiotap file always runs on one worker.
+    const int radiotap = linktype == PCAP_LINKTYPE_RADIOTAP;
+    if (linktype != PCAP_LINKTYPE_ETHERNET && !radiotap) {
+        fprintf(stderr, "[ERROR] pcap: linktype %u not supported (need 1 = Ethernet or 127 = radiotap)\n", linktype);
         munmap(file, flen);
         return -1;
     }
+    if (radiotap == cfg->managed) {
+        fprintf(stderr, "[ERROR] pcap: linktype %u needs %s mode\n", linktype, radiotap ? "monitor" : "managed");
+        munmap(file, flen);
+        return -1;
+    }
+    if (radiotap) nw = 1;
     size_t counts[NETSTATS_MAX_WORKERS] = {0};
     int truncated = 0;
     size_t total = walk_records(file, flen, &fmt, nw, counts, NULL, &truncated);

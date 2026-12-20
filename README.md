@@ -41,8 +41,14 @@ sudo apt install build-essential cmake python3-venv
 ./run.sh wlp2s0 --workers 2     # anything after the interface goes to the sniffer
 ./run.sh --tui                  # terminal dashboard instead of the browser
 ./run.sh --port 8090 --no-browser
+./run.sh --monitor              # WiFi analyzer: monitor mode + channel hopping (drops this card's connection)
+./run.sh --monitor --channel 6  # stay on one channel
 ```
-WiFi monitor mode (airmon-ng, channel hopping, drops the connection while running): `./build_and_run.sh`.
+`--monitor` needs `iw` and `airmon-ng` (aircrack-ng). Ctrl+C puts the card back in managed mode and restarts
+NetworkManager. The interactive `./build_and_run.sh` still works too.
+
+Monitor mode without a WiFi card: replay a radiotap capture (`bench/gen_pcap.py --link radiotap`, or any
+monitor-mode pcap) with `./build/Sniffer --backend pcap --pcap wifi.pcap`; the file's link type selects monitor mode.
 
 Manual:
 ```bash
